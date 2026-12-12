@@ -1,11 +1,12 @@
 import type { Model } from "../../src/types.ts";
 import { defineProvider, mergeCompat } from "../define.ts";
 import { getOpenCodeGoUsageAdjustedCost } from "../sources/opencode-go.ts";
-import { finalizeOpencodeModel, OPENCODE_COMPLETIONS_COMPAT, opencodeModels } from "./opencode.ts";
+import { finalizeOpencodeModel, OPENCODE_COMPLETIONS_COMPAT, opencodeClassifiers, opencodeModels } from "./opencode.ts";
 
 export default defineProvider({
 	id: "opencode-go",
 	models: opencodeModels,
+	classifiers: opencodeClassifiers,
 	compat: { "openai-completions": OPENCODE_COMPLETIONS_COMPAT },
 	finalize: (model, ctx) => {
 		finalizeOpencodeModel(model);

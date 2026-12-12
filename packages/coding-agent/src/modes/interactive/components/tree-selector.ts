@@ -2,6 +2,7 @@ import {
 	type Component,
 	Container,
 	CURSOR_MARKER,
+	decodePrintableKey,
 	type Focusable,
 	getKeybindings,
 	Input,
@@ -1108,6 +1109,13 @@ class TreeList implements Component {
 			// Extension shortcuts get the key only after every tree binding declined it,
 			// and before it would be swallowed as search input.
 		} else {
+			const printable = decodePrintableKey(keyData);
+			if (printable !== undefined) {
+				this.searchQuery += printable;
+				this.foldedNodes.clear();
+				this.applyFilter();
+				return;
+			}
 			const hasControlChars = [...keyData].some((ch) => {
 				const code = ch.charCodeAt(0);
 				return code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f);

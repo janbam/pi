@@ -93,6 +93,7 @@ describe("ExtensionRunner", () => {
 		appendEntry: () => {},
 		getSessionState: (key) => sessionManager.getSessionState(key),
 		setSessionState: (key, value) => sessionManager.setSessionState(key, value),
+		appendUsage: () => {},
 		setSessionName: () => {},
 		getSessionName: () => undefined,
 		setLabel: () => {},

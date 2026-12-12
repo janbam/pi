@@ -72,12 +72,14 @@ describe("InteractiveMode turn usage", () => {
 		expect(context.ui.requestRender).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps one total across internal continuations and includes tool-reported usage", async () => {
+	it("keeps one total across continuations and includes tool and extension usage separately from warming", async () => {
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
 			isInitialized: true,
 			turnUsage: undefined as UsageTotals | undefined,
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
+			entriesRenderedByBoundaryCompaction: new Set<string>(),
+			addCacheWarmingUsage: vi.fn(),
 			pendingTools: new Map(),
 			runtimeHost: {
 				session: {
@@ -109,13 +111,28 @@ describe("InteractiveMode turn usage", () => {
 				usage: makeUsage(20, 0.02),
 			},
 		});
+		const entry = {
+			id: "usage-1",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			type: "usage" as const,
+			kind: "subagent",
+			provider: "test",
+			model: "test",
+			usage: makeUsage(30, 0.03),
+		};
+		await handleEvent.call(context, { type: "entry_appended", entry });
+		await handleEvent.call(context, {
+			type: "entry_appended",
+			entry: { ...entry, id: "usage-2", kind: "cache_warm" },
+		});
 
 		expect(context.turnUsage).toEqual({
-			input: 30,
-			output: 32,
-			cacheRead: 34,
-			cacheWrite: 36,
-			cost: 0.03,
+			input: 60,
+			output: 63,
+			cacheRead: 66,
+			cacheWrite: 69,
+			cost: 0.06,
 		});
 	});
 });

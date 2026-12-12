@@ -7,7 +7,8 @@ export function isGlm53ReasoningEffortModelId(modelId: string): boolean {
 
 /** Keep GLM-5.3 thinking enabled and translate the effort vocabulary supported by each host. */
 export function applyGlmFamilyRules(model: ChatModel): void {
-	if (!isGlm53ReasoningEffortModelId(model.id)) return;
+	// Together's API exposes a toggle, so keep its provider-specific levels.
+	if (model.provider === "together" || !isGlm53ReasoningEffortModelId(model.id)) return;
 	// Cloudflare supports low, medium and high, while native GLM accepts low, high and max.
 	const cloudflare = model.provider === "cloudflare-workers-ai" || model.provider === "cloudflare-ai-gateway";
 	mergeThinking(model, {
