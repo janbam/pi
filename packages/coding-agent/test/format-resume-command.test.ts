@@ -201,20 +201,23 @@ describe("getProgramResumeCommand", () => {
 		const sessionFile = createTempFile();
 		const sessionManager = createSessionManager({ sessionFile, cwd: "/tmp/other-project" });
 
-		expect(getProgramResumeCommand(sessionManager, ["-e", "./ext.ts"])).toBeUndefined();
+		expect(getProgramResumeCommand(sessionManager, ["-nd", "-e", "./ext.ts"])).toBeUndefined();
 	});
 
-	it("resumes a session from another directory when pi was started without flags", () => {
-		const sessionFile = createTempFile();
-		const sessionManager = createSessionManager({
-			sessionFile,
-			sessionId: "test-session",
-			cwd: "/tmp/other-project",
-		});
+	it.each([{ flags: [] }, { flags: ["--no-cwd"] }, { flags: ["-nd"] }])(
+		"resumes a session from another directory with flags $flags",
+		({ flags }) => {
+			const sessionFile = createTempFile();
+			const sessionManager = createSessionManager({
+				sessionFile,
+				sessionId: "test-session",
+				cwd: "/tmp/other-project",
+			});
 
-		expect(getProgramResumeCommand(sessionManager, [])).toEqual({
-			argv: [APP_NAME, "--session", "test-session"],
-			cwd: "/tmp/other-project",
-		});
-	});
+			expect(getProgramResumeCommand(sessionManager, flags)).toEqual({
+				argv: [APP_NAME, "--session", "test-session", ...flags],
+				cwd: "/tmp/other-project",
+			});
+		},
+	);
 });

@@ -406,8 +406,7 @@ export function formatResumeCommand(sessionManager: SessionManager): string | un
 /**
  * The command a terminal runs to bring this session back (OSC 7577): the command printed on exit plus the
  * restriction and resource flags pi was started with, run in the session's directory. Undefined, so the terminal
- * clears it, when there is no session file, or when flags were typed in another directory than the session's:
- * a relative path in them would point elsewhere, and a session without its restrictions must not come back.
+ * clears it, when there is no session file or the flags may depend on the directory they were typed in.
  */
 export function getProgramResumeCommand(
 	sessionManager: SessionManager,
@@ -416,8 +415,10 @@ export function getProgramResumeCommand(
 	const argv = getResumeArgs(sessionManager);
 	if (!argv) return undefined;
 	const cwd = sessionManager.getCwd();
-	// pi never changes its working directory, so it is still the one the flags were typed in.
-	if (resumeFlags.length > 0 && !pathsEqual(cwd, process.cwd())) return undefined;
+	// Other flags may resolve relative paths from the launch directory. The no-cwd switch has no argument.
+	if (resumeFlags.some((flag) => flag !== "--no-cwd" && flag !== "-nd") && !pathsEqual(cwd, process.cwd())) {
+		return undefined;
+	}
 	return { argv: [...argv, ...resumeFlags], cwd };
 }
 
