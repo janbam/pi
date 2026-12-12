@@ -1,5 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { describe, expect, it } from "vitest";
+import { Type } from "typebox";
+import { describe, expect, it, vi } from "vitest";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 
@@ -70,5 +71,35 @@ describe("Anthropic cache pre-warm (max_tokens 0)", () => {
 		await streamAnthropic(model, context, { client, maxTokens: 1 }).result();
 
 		expect(bodies[0]).toMatchObject({ max_tokens: 1, stream: true });
+	});
+
+	it("keeps OAuth tool naming and reports a rejected pre-warm to the response hook", async () => {
+		const model = getModel("anthropic", "claude-opus-4-8");
+		const toolContext = normalizeContext({
+			messages: [{ role: "user", content: "hi", timestamp: 0 }],
+			tools: [{ name: "read", description: "Read a file", parameters: Type.Object({}) }],
+		});
+		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+			Response.json(
+				{ type: "error", error: { type: "invalid_request_error", message: "Pre-warm rejected" } },
+				{ status: 400 },
+			),
+		);
+		const onResponse = vi.fn();
+
+		const result = await streamAnthropic(model, toolContext, {
+			apiKey: "sk-ant-oat-test",
+			maxTokens: 0,
+			fetch,
+			onResponse,
+		}).result();
+
+		expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({
+			max_tokens: 0,
+			stream: false,
+			tools: expect.arrayContaining([expect.objectContaining({ name: "Read" })]),
+		});
+		expect(onResponse).toHaveBeenCalledWith(expect.objectContaining({ status: 400 }), model);
+		expect(result.stopReason).toBe("error");
 	});
 });

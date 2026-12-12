@@ -4,6 +4,7 @@ import type {
 	ExtensionShortcutHandler,
 	ExtensionShortcutTreeSelection,
 } from "../src/core/extensions/types.ts";
+import type { SessionEntry } from "../src/core/session-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
 const SELECTION: ExtensionShortcutTreeSelection = {
@@ -28,7 +29,7 @@ function createFakeMode(overrides: Record<string, unknown> = {}) {
 		extensionShortcuts: new Map<string, ExtensionShortcut>(),
 		createExtensionShortcutContext: () => ({ ctx: true }),
 		treeShortcutInFlight: false,
-		sessionManager: { getLeafId: () => "leaf-1" },
+		sessionManager: { getLeafId: () => "leaf-1", getEntry: () => undefined },
 		editor: {
 			text: "",
 			setText(next: string) {
@@ -113,6 +114,24 @@ describe("tree-context extension shortcut results", () => {
 		expect(mode.performTreeNavigation).not.toHaveBeenCalled();
 		expect(mode.editor.getText()).toBe("rewritten");
 		expect(mode.showTreeSelector).toHaveBeenCalledWith(SELECTION.entryId);
+	});
+
+	test("navigates when rewriting a user message at the current leaf", async () => {
+		const entry: SessionEntry = {
+			id: "leaf-1",
+			type: "message",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			message: { role: "user", content: "draft", timestamp: 0 },
+		};
+		const mode = createFakeMode({ sessionManager: { getLeafId: () => entry.id, getEntry: () => entry } });
+
+		await run(
+			mode,
+			shortcut(["tree"], () => ({ navigateTo: entry.id, editorText: "rewritten" })),
+		);
+
+		expect(mode.performTreeNavigation).toHaveBeenCalledWith(entry.id, { summarize: false, editorText: "rewritten" });
 	});
 
 	test("drops a stale navigation when the session moved on during the handler", async () => {
