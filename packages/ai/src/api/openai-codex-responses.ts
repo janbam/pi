@@ -968,7 +968,10 @@ export function resetOpenAICodexWebSocketDebugStats(sessionId?: string): void {
 
 export function closeOpenAICodexWebSocketSessions(sessionId?: string): void {
 	const closeEntry = (entry: CachedWebSocketConnection) => {
-		if (entry.idleTimer) clearTimeout(entry.idleTimer);
+		if (entry.idleTimer) {
+			clearTimeout(entry.idleTimer);
+			entry.idleTimer = undefined;
+		}
 		closeWebSocketSilently(entry.socket, 1000, "debug_close");
 	};
 	if (sessionId) {
@@ -1083,13 +1086,49 @@ function scheduleSessionWebSocketExpiry(sessionId: string, accountId: string, en
 	if (entry.idleTimer) {
 		clearTimeout(entry.idleTimer);
 	}
-	entry.idleTimer = setTimeout(() => {
+	const timer = setTimeout(() => {
+		entry.idleTimer = undefined;
 		if (entry.busy) return;
-		closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
-		const accountEntries = websocketSessionCache.get(sessionId);
-		if (accountEntries?.get(accountId) === entry) accountEntries.delete(accountId);
-		if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+		evictCachedWebSocketEntry(sessionId, accountId, entry, "idle_timeout");
 	}, SESSION_WEBSOCKET_CACHE_TTL_MS);
+	(timer as { unref?: () => void }).unref?.();
+	entry.idleTimer = timer;
+}
+
+function evictCachedWebSocketEntry(
+	sessionId: string,
+	accountId: string,
+	entry: CachedWebSocketConnection,
+	closeReason = "done",
+): void {
+	if (entry.idleTimer) {
+		clearTimeout(entry.idleTimer);
+		entry.idleTimer = undefined;
+	}
+	closeWebSocketSilently(entry.socket, 1000, closeReason);
+	const accountEntries = websocketSessionCache.get(sessionId);
+	if (accountEntries?.get(accountId) === entry) {
+		accountEntries.delete(accountId);
+		if (accountEntries.size === 0) {
+			websocketSessionCache.delete(sessionId);
+		}
+	}
+}
+
+function createCachedWebSocketRelease(
+	sessionId: string,
+	accountId: string,
+	entry: CachedWebSocketConnection,
+): (options?: { keep?: boolean }) => void {
+	return ({ keep } = {}) => {
+		const isStillCached = websocketSessionCache.get(sessionId)?.get(accountId) === entry;
+		if (!keep || !isStillCached || !isWebSocketReusable(entry.socket)) {
+			evictCachedWebSocketEntry(sessionId, accountId, entry);
+			return;
+		}
+		entry.busy = false;
+		scheduleSessionWebSocketExpiry(sessionId, accountId, entry);
+	};
 }
 
 async function connectWebSocket(
@@ -1196,34 +1235,21 @@ async function acquireWebSocket(
 	let accountEntries = websocketSessionCache.get(sessionId);
 	const cached = accountEntries?.get(accountId);
 	if (cached) {
-		if (cached.idleTimer) {
-			clearTimeout(cached.idleTimer);
-			cached.idleTimer = undefined;
-		}
 		if (!cached.busy && isWebSocketSessionExpired(cached)) {
-			closeWebSocketSilently(cached.socket, 1000, "connection_age_limit");
-			accountEntries?.delete(accountId);
-			if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+			evictCachedWebSocketEntry(sessionId, accountId, cached, "connection_age_limit");
 		} else if (!cached.busy && isWebSocketReusable(cached.socket)) {
+			if (cached.idleTimer) {
+				clearTimeout(cached.idleTimer);
+				cached.idleTimer = undefined;
+			}
 			cached.busy = true;
 			return {
 				socket: cached.socket,
 				entry: cached,
 				reused: true,
-				release: ({ keep } = {}) => {
-					if (!keep || !isWebSocketReusable(cached.socket)) {
-						closeWebSocketSilently(cached.socket);
-						const currentEntries = websocketSessionCache.get(sessionId);
-						if (currentEntries?.get(accountId) === cached) currentEntries.delete(accountId);
-						if (currentEntries?.size === 0) websocketSessionCache.delete(sessionId);
-						return;
-					}
-					cached.busy = false;
-					scheduleSessionWebSocketExpiry(sessionId, accountId, cached);
-				},
+				release: createCachedWebSocketRelease(sessionId, accountId, cached),
 			};
-		}
-		if (cached.busy) {
+		} else if (cached.busy) {
 			const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
 			return {
 				socket,
@@ -1232,15 +1258,31 @@ async function acquireWebSocket(
 					closeWebSocketSilently(socket);
 				},
 			};
-		}
-		if (!isWebSocketReusable(cached.socket)) {
-			closeWebSocketSilently(cached.socket);
-			accountEntries?.delete(accountId);
-			if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+		} else {
+			evictCachedWebSocketEntry(sessionId, accountId, cached);
 		}
 	}
 
 	const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+	const existing = websocketSessionCache.get(sessionId)?.get(accountId);
+	if (existing) {
+		if (!existing.busy && isWebSocketSessionExpired(existing)) {
+			evictCachedWebSocketEntry(sessionId, accountId, existing, "connection_age_limit");
+		} else if (!existing.busy && !isWebSocketReusable(existing.socket)) {
+			evictCachedWebSocketEntry(sessionId, accountId, existing);
+		} else {
+			// Another concurrent connect already populated this session/account slot;
+			// keep the cached entry intact and treat this racing socket as ephemeral.
+			return {
+				socket,
+				reused: false,
+				release: () => {
+					closeWebSocketSilently(socket);
+				},
+			};
+		}
+	}
+
 	const entry: CachedWebSocketConnection = { socket, busy: true, createdAt: Date.now() };
 	accountEntries = websocketSessionCache.get(sessionId);
 	if (!accountEntries) {
@@ -1252,18 +1294,7 @@ async function acquireWebSocket(
 		socket,
 		entry,
 		reused: false,
-		release: ({ keep } = {}) => {
-			if (!keep || !isWebSocketReusable(entry.socket)) {
-				closeWebSocketSilently(entry.socket);
-				if (entry.idleTimer) clearTimeout(entry.idleTimer);
-				const currentEntries = websocketSessionCache.get(sessionId);
-				if (currentEntries?.get(accountId) === entry) currentEntries.delete(accountId);
-				if (currentEntries?.size === 0) websocketSessionCache.delete(sessionId);
-				return;
-			}
-			entry.busy = false;
-			scheduleSessionWebSocketExpiry(sessionId, accountId, entry);
-		},
+		release: createCachedWebSocketRelease(sessionId, accountId, entry),
 	};
 }
 

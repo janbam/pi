@@ -12,6 +12,7 @@ import {
 	stream as streamOpenAICodexResponses,
 	streamSimple as streamSimpleOpenAICodexResponses,
 } from "../src/api/openai-codex-responses.ts";
+import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Api, AssistantMessage, Context, Model } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
 import { retryAssistantCall } from "../src/utils/retry.ts";
@@ -28,8 +29,8 @@ afterEach(() => {
 	}
 	closeOpenAICodexWebSocketSessions();
 	resetOpenAICodexWebSocketDebugStats();
-	vi.useRealTimers();
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 function mockToken(accountId = "acc_test"): string {
@@ -3213,5 +3214,307 @@ describe("openai-codex streaming", () => {
 		const result = await resultPromise;
 		expect(result.content.find((content) => content.type === "text")?.text).toBe("Hello");
 		expect(codexRequests).toBe(4);
+	});
+
+	class ControlledRaceWebSocket {
+		static OPEN = 1;
+		static CLOSED = 3;
+		static instances: ControlledRaceWebSocket[] = [];
+		static keepOpenOnClose = false;
+		readyState = 0;
+		closeCalls = 0;
+		sentCount = 0;
+		private listeners = new Map<string, Set<(event: unknown) => void>>();
+
+		constructor() {
+			ControlledRaceWebSocket.instances.push(this);
+		}
+
+		addEventListener(type: string, listener: (event: unknown) => void): void {
+			let listeners = this.listeners.get(type);
+			if (!listeners) {
+				listeners = new Set();
+				this.listeners.set(type, listeners);
+			}
+			listeners.add(listener);
+		}
+
+		removeEventListener(type: string, listener: (event: unknown) => void): void {
+			this.listeners.get(type)?.delete(listener);
+		}
+
+		open(): void {
+			this.readyState = ControlledRaceWebSocket.OPEN;
+			this.dispatch("open", {});
+		}
+
+		send(): void {
+			this.sentCount++;
+		}
+
+		complete(responseId: string): void {
+			this.dispatch("message", {
+				data: JSON.stringify({
+					type: "response.completed",
+					response: {
+						id: responseId,
+						status: "completed",
+						usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+					},
+				}),
+			});
+		}
+
+		close(): void {
+			this.closeCalls++;
+			if (!ControlledRaceWebSocket.keepOpenOnClose) {
+				this.readyState = ControlledRaceWebSocket.CLOSED;
+			}
+		}
+
+		private dispatch(type: string, event: unknown): void {
+			for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
+		}
+	}
+
+	it("closes racing sockets and leaves no orphaned timers on concurrent cold websocket connects", async () => {
+		vi.useFakeTimers();
+		ControlledRaceWebSocket.instances = [];
+		ControlledRaceWebSocket.keepOpenOnClose = false;
+		const token = mockToken();
+		const unrefCalls: number[] = [];
+		const realSetTimeout = globalThis.setTimeout;
+		vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			callback: (...args: unknown[]) => void,
+			delay?: number,
+			...args: unknown[]
+		) => {
+			const timer = realSetTimeout(callback, delay, ...args);
+			if (delay === 5 * 60 * 1000 && typeof (timer as { unref?: () => void }).unref === "function") {
+				const originalUnref = (timer as { unref: () => unknown }).unref.bind(timer);
+				(timer as { unref: () => unknown }).unref = () => {
+					unrefCalls.push(delay);
+					return originalUnref();
+				};
+			}
+			return timer;
+		}) as typeof setTimeout);
+
+		vi.stubGlobal("WebSocket", ControlledRaceWebSocket);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("unexpected fetch", { status: 500 })),
+		);
+
+		const model = buildCodexModel("gpt-5.1-codex");
+		const context = normalizeContext({
+			systemPrompt: "You are a helpful assistant.",
+			messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+		});
+		const options = {
+			apiKey: token,
+			sessionId: "concurrent-cold-race",
+			transport: "websocket-cached" as const,
+		};
+
+		// Start both requests before either socket opens so both enter connectWebSocket().
+		const firstPromise = streamOpenAICodexResponses(model, context, options).result();
+		const secondPromise = streamOpenAICodexResponses(model, context, options).result();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ControlledRaceWebSocket.instances).toHaveLength(2);
+
+		const [firstSocket, secondSocket] = ControlledRaceWebSocket.instances;
+		firstSocket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(firstSocket.sentCount).toBe(1);
+
+		// Second socket connects while first is still busy in-flight; it must not overwrite the cache entry.
+		secondSocket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(secondSocket.sentCount).toBe(1);
+
+		// Finish first request, then second request.
+		firstSocket.complete("resp_1");
+		const firstResult = await firstPromise;
+		expect(firstResult.stopReason).toBe("stop");
+		expect(firstSocket.closeCalls).toBe(0);
+
+		secondSocket.complete("resp_2");
+		const secondResult = await secondPromise;
+		expect(secondResult.stopReason).toBe("stop");
+		// Racing second socket was ephemeral and closed immediately on release.
+		expect(secondSocket.closeCalls).toBe(1);
+		// Only the cached winner has a pending idle timer, and it was unref'd.
+		expect(vi.getTimerCount()).toBe(1);
+		expect(unrefCalls).toEqual([5 * 60 * 1000]);
+
+		// A third sequential request reuses the winning first socket.
+		const thirdPromise = streamOpenAICodexResponses(model, context, options).result();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ControlledRaceWebSocket.instances).toHaveLength(2);
+		expect(firstSocket.sentCount).toBe(2);
+		firstSocket.complete("resp_3");
+		expect((await thirdPromise).stopReason).toBe("stop");
+		expect(vi.getTimerCount()).toBe(1);
+
+		// cleanupSessionResources() closes the cached socket and leaves zero timers behind.
+		cleanupSessionResources("concurrent-cold-race");
+		expect(firstSocket.closeCalls).toBe(1);
+		expect(secondSocket.closeCalls).toBe(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("keeps an already-released winner when a slower concurrent connect resolves", async () => {
+		vi.useFakeTimers();
+		ControlledRaceWebSocket.instances = [];
+		ControlledRaceWebSocket.keepOpenOnClose = false;
+		const token = mockToken();
+
+		vi.stubGlobal("WebSocket", ControlledRaceWebSocket);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("unexpected fetch", { status: 500 })),
+		);
+
+		const model = buildCodexModel("gpt-5.1-codex");
+		const context = normalizeContext({
+			systemPrompt: "You are a helpful assistant.",
+			messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+		});
+		const options = {
+			apiKey: token,
+			sessionId: "concurrent-idle-winner",
+			transport: "websocket-cached" as const,
+		};
+
+		const firstPromise = streamOpenAICodexResponses(model, context, options).result();
+		const secondPromise = streamOpenAICodexResponses(model, context, options).result();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ControlledRaceWebSocket.instances).toHaveLength(2);
+
+		const [firstSocket, secondSocket] = ControlledRaceWebSocket.instances;
+		// First socket opens, finishes, and releases into cache before second socket opens.
+		firstSocket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		firstSocket.complete("resp_1");
+		expect((await firstPromise).stopReason).toBe("stop");
+		expect(firstSocket.closeCalls).toBe(0);
+		// Winner's idle timer plus second socket's pending connect timeout.
+		expect(vi.getTimerCount()).toBe(2);
+
+		// Second socket opens after first is already idle in cache; it stays ephemeral and closes on release.
+		secondSocket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		secondSocket.complete("resp_2");
+		expect((await secondPromise).stopReason).toBe("stop");
+		expect(secondSocket.closeCalls).toBe(1);
+		expect(firstSocket.closeCalls).toBe(0);
+		expect(vi.getTimerCount()).toBe(1);
+
+		cleanupSessionResources("concurrent-idle-winner");
+		expect(firstSocket.closeCalls).toBe(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("does not re-arm an idle timer when a cached socket was evicted while in flight", async () => {
+		vi.useFakeTimers();
+		ControlledRaceWebSocket.instances = [];
+		// Deliberately keep readyState OPEN on close to simulate a race before readyState flips.
+		ControlledRaceWebSocket.keepOpenOnClose = true;
+		const token = mockToken();
+
+		vi.stubGlobal("WebSocket", ControlledRaceWebSocket);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("unexpected fetch", { status: 500 })),
+		);
+
+		const model = buildCodexModel("gpt-5.1-codex");
+		const context = normalizeContext({
+			systemPrompt: "You are a helpful assistant.",
+			messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+		});
+
+		const resultPromise = streamOpenAICodexResponses(model, context, {
+			apiKey: token,
+			sessionId: "evicted-in-flight",
+			transport: "websocket-cached",
+		}).result();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ControlledRaceWebSocket.instances).toHaveLength(1);
+
+		const [socket] = ControlledRaceWebSocket.instances;
+		socket.open();
+		await vi.advanceTimersByTimeAsync(0);
+
+		// Evict session resources while the request is still in flight.
+		cleanupSessionResources("evicted-in-flight");
+		expect(socket.closeCalls).toBe(1);
+
+		// Completing after eviction must not schedule an orphaned idle timer.
+		socket.complete("resp_1");
+		expect((await resultPromise).stopReason).toBe("stop");
+		expect(socket.closeCalls).toBe(2);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("replaces an idle non-reusable winner when a slower concurrent connect resolves", async () => {
+		vi.useFakeTimers();
+		ControlledRaceWebSocket.instances = [];
+		ControlledRaceWebSocket.keepOpenOnClose = false;
+		const token = mockToken();
+
+		vi.stubGlobal("WebSocket", ControlledRaceWebSocket);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("unexpected fetch", { status: 500 })),
+		);
+
+		const model = buildCodexModel("gpt-5.1-codex");
+		const context = normalizeContext({
+			systemPrompt: "You are a helpful assistant.",
+			messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+		});
+		const options = {
+			apiKey: token,
+			sessionId: "concurrent-dead-winner",
+			transport: "websocket-cached" as const,
+		};
+
+		const firstPromise = streamOpenAICodexResponses(model, context, options).result();
+		const secondPromise = streamOpenAICodexResponses(model, context, options).result();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ControlledRaceWebSocket.instances).toHaveLength(2);
+
+		const [firstSocket, secondSocket] = ControlledRaceWebSocket.instances;
+		// First socket opens, completes, releases into cache, and then becomes non-reusable (closed remotely).
+		firstSocket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		firstSocket.complete("resp_1");
+		expect((await firstPromise).stopReason).toBe("stop");
+		firstSocket.readyState = ControlledRaceWebSocket.CLOSED;
+
+		// Second socket opens, evicts the dead winner (clearing its timer), and installs itself as cached.
+		secondSocket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(firstSocket.closeCalls).toBe(1);
+		expect(vi.getTimerCount()).toBe(0);
+
+		secondSocket.complete("resp_2");
+		expect((await secondPromise).stopReason).toBe("stop");
+		expect(secondSocket.closeCalls).toBe(0);
+		expect(vi.getTimerCount()).toBe(1);
+
+		// A third request reuses the second socket rather than opening a third.
+		const thirdPromise = streamOpenAICodexResponses(model, context, options).result();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ControlledRaceWebSocket.instances).toHaveLength(2);
+		expect(secondSocket.sentCount).toBe(2);
+		secondSocket.complete("resp_3");
+		expect((await thirdPromise).stopReason).toBe("stop");
+
+		cleanupSessionResources("concurrent-dead-winner");
+		expect(secondSocket.closeCalls).toBe(1);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
