@@ -2,6 +2,14 @@
 
 Deliberate behavioral divergences of this fork (`janbam/pi-mono`) from upstream. Each entry records what changed, why, and where the change lives.
 
+## Local pi-ai usage log
+
+The fork appends one accounting record per final Models chat result to `~/.local/share/pi-ai/usage.jsonl` by default in Node and Bun. Set `PI_AI_USAGE_LOG=0` to opt out, including for synthetic workloads. The upstream tracing adapter remains optional. The observer excludes intermediate deferred results, prompts, content, headers, costs and error text. A failed append warns once and leaves inference intact.
+
+Each record has a local UUID, message timestamp and observation time in Unix milliseconds, requested provider and model, available response model and ID, stop reason and normalized token components. Requests internal to a provider bypass this observer.
+
+The shared observer in `packages/ai/src/telemetry.ts` also runs at physical dispatch in `packages/coding-agent/src/core/model-runtime.ts`. Virtual routing forwards that result once. Coverage lives in `packages/ai/test/telemetry.test.ts` and `packages/coding-agent/test/model-runtime-cloudflare-compat.test.ts`.
+
 ## Extensions can persist session-global state outside the conversation tree
 
 Upstream behavior: `CustomEntry` persists branch-local extension data in the conversation tree. Upstream's `SessionManager.inMemory(..., entries)` can restore a complete externally stored session; it is a loading mechanism, not another state record.

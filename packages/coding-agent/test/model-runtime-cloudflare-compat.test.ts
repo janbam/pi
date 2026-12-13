@@ -1,5 +1,8 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { complete, resetApiProviders } from "@earendil-works/pi-ai/compat";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRegistry } from "../src/core/model-registry.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
@@ -47,6 +50,32 @@ async function createCloudflareRuntime(): Promise<{ modelRuntime: ModelRuntime; 
 const CLOUDFLARE_COMPAT_URL = "https://gateway.ai.cloudflare.com/v1/test-account/test-gateway/compat/chat/completions";
 
 describe("ModelRegistry Cloudflare compat streaming", () => {
+	it("logs a physical coding-agent request once through the pi-ai usage observer", async () => {
+		const { modelRuntime } = await createCloudflareRuntime();
+		const model = modelRuntime.getModel("cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3");
+		const home = mkdtempSync(join(tmpdir(), "runtime-usage-"));
+		vi.stubEnv("HOME", home);
+		vi.stubEnv("USERPROFILE", home);
+		vi.stubEnv("PI_AI_USAGE_LOG", undefined);
+		try {
+			// Exercise the SDK dispatch path with a synthetic provider response.
+			const { fetch } = createCapturingFetch();
+			const result = await modelRuntime.completeSimple(model!, { messages: [] }, { fetch });
+			expect(result.stopReason).toBe("stop");
+			const file = join(home, ".local", "share", "pi-ai", "usage.jsonl");
+			await vi.waitFor(() => {
+				expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+					provider: "cloudflare-ai-gateway",
+					responseId: "chatcmpl-test",
+					usage: { input: 1, output: 1 },
+				});
+			});
+		} finally {
+			vi.unstubAllEnvs();
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
 	it("materializes the Cloudflare endpoint through ModelRuntime streaming", async () => {
 		const { modelRuntime } = await createCloudflareRuntime();
 		const model = modelRuntime.getModel("cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3");

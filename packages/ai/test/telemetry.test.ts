@@ -1,6 +1,9 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { getHeapStatistics } from "node:v8";
 import { InMemoryTelemetryContext, type TelemetrySpan } from "@earendil-works/pi-telemetry";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lazyStream } from "../src/api/lazy.ts";
 import { AI_TELEMETRY_SCHEMA, createModels, createProvider } from "../src/models.ts";
 import { observeModelRequest } from "../src/telemetry.ts";
@@ -93,6 +96,62 @@ async function settled(telemetry: InMemoryTelemetryContext): Promise<void> {
 }
 
 describe("AI telemetry", () => {
+	// Keep synthetic requests out of the user's accounting log.
+	beforeEach(() => {
+		vi.stubEnv("PI_AI_USAGE_LOG", "0");
+	});
+	afterEach(() => vi.unstubAllEnvs());
+
+	it("logs final usage once without tracing, excludes private fields and honors opt-out", async () => {
+		const home = mkdtempSync(join(tmpdir(), "pi-usage-"));
+		const file = join(home, ".local", "share", "pi-ai", "usage.jsonl");
+		vi.stubEnv("HOME", home);
+		vi.stubEnv("USERPROFILE", home);
+		try {
+			const result = message("error");
+			result.errorMessage = "error-secret";
+			result.responseModel = "reported";
+			result.usage.reasoning = 5;
+			result.usage.cacheWrite1h = 7;
+			const { models } = setup(result);
+			observeModelRequest(model, undefined, false).onResult?.(result);
+			expect(existsSync(file)).toBe(false);
+
+			// A pending poll and its final reply produce only one accounting record.
+			vi.stubEnv("PI_AI_USAGE_LOG", undefined);
+			observeModelRequest(model, undefined, true).onResult?.(message("pending"));
+			expect(await models.fetchDeferred(model, handle)).toBe(result);
+			await vi.waitFor(() => expect(existsSync(file)).toBe(true));
+			expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+				id: expect.any(String),
+				timestamp: result.timestamp,
+				observedAt: expect.any(Number),
+				provider: "test",
+				model: "model",
+				responseModel: "reported",
+				responseId: "response",
+				stopReason: "error",
+				usage: { input: 11, output: 22, cacheRead: 33, cacheWrite: 44, reasoning: 5, cacheWrite1h: 7 },
+			});
+			if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+
+			// Block directory creation and verify that inference still returns its original result.
+			const blocked = join(home, "blocked");
+			writeFileSync(blocked, "");
+			vi.stubEnv("HOME", blocked);
+			vi.stubEnv("USERPROFILE", blocked);
+			const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+			try {
+				expect(await models.completeSimple(model, { messages: [] })).toBe(result);
+				await vi.waitFor(() => expect(warning).toHaveBeenCalledWith("pi-ai: could not append local usage log"));
+			} finally {
+				warning.mockRestore();
+			}
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
 	it.each(["stream", "streamSimple", "streamDeferred"] as const)(
 		"observes %s without changing delivered events or results",
 		async (method) => {
