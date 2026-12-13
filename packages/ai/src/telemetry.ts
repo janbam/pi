@@ -122,7 +122,7 @@ const instrumentCache = new WeakMap<TelemetryMetrics, ReturnType<typeof createIn
 let warnedAboutUsageLog = false;
 
 /** Persist only accounting fields from final chat results, independently of tracing. */
-function logUsage(requested: Model<Api>, message: AssistantMessage): void {
+function logUsage(requested: Model<Api>, message: AssistantMessage, clientId?: string): void {
 	// Browsers have no local sink. Intermediate deferred results belong to the final poll.
 	if (typeof process === "undefined" || !process.getBuiltinModule || process.env.PI_AI_USAGE_LOG === "0") return;
 	if (message.stopReason === "pending" || message.stopReason === "deferred") return;
@@ -134,6 +134,8 @@ function logUsage(requested: Model<Api>, message: AssistantMessage): void {
 			id: process.getBuiltinModule("node:crypto").randomUUID(),
 			timestamp: message.timestamp,
 			observedAt: Date.now(),
+			// Discard malformed labels without losing the observation.
+			clientId: typeof clientId === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(clientId) ? clientId : undefined,
 			provider: requested.provider,
 			model: requested.id,
 			responseModel: message.responseModel,
@@ -162,6 +164,7 @@ export function observeModelRequest(
 	requestedModel: Model<Api>,
 	options: { telemetry?: TelemetrySpan; reasoning?: unknown } | undefined,
 	poll: boolean,
+	clientId?: string,
 ): LazyStreamObserver {
 	const started = performance.now();
 	const attributes = { provider: requestedModel.provider, model: requestedModel.id };
@@ -220,7 +223,7 @@ export function observeModelRequest(
 		},
 		onResult(message) {
 			if (message) {
-				logUsage(requestedModel, message);
+				logUsage(requestedModel, message, clientId);
 				span.setAttributes({
 					stop: message.stopReason,
 					"usage.input": message.usage.input,

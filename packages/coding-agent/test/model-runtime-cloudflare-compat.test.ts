@@ -65,6 +65,7 @@ describe("ModelRegistry Cloudflare compat streaming", () => {
 			const file = join(home, ".local", "share", "pi-ai", "usage.jsonl");
 			await vi.waitFor(() => {
 				expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+					clientId: "pi",
 					provider: "cloudflare-ai-gateway",
 					responseId: "chatcmpl-test",
 					usage: { input: 1, output: 1 },
