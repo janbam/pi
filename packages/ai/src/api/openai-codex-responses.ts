@@ -1089,10 +1089,7 @@ function scheduleSessionWebSocketExpiry(sessionId: string, accountId: string, en
 	const timer = setTimeout(() => {
 		entry.idleTimer = undefined;
 		if (entry.busy) return;
-		closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
-		const accountEntries = websocketSessionCache.get(sessionId);
-		if (accountEntries?.get(accountId) === entry) accountEntries.delete(accountId);
-		if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+		evictCachedWebSocketEntry(sessionId, accountId, entry, "idle_timeout");
 	}, SESSION_WEBSOCKET_CACHE_TTL_MS);
 	(timer as { unref?: () => void }).unref?.();
 	entry.idleTimer = timer;
@@ -1101,7 +1098,6 @@ function scheduleSessionWebSocketExpiry(sessionId: string, accountId: string, en
 function evictCachedWebSocketEntry(
 	sessionId: string,
 	accountId: string,
-	accountEntries: Map<string, CachedWebSocketConnection>,
 	entry: CachedWebSocketConnection,
 	closeReason = "done",
 ): void {
@@ -1110,11 +1106,12 @@ function evictCachedWebSocketEntry(
 		entry.idleTimer = undefined;
 	}
 	closeWebSocketSilently(entry.socket, 1000, closeReason);
-	if (accountEntries.get(accountId) === entry) {
+	const accountEntries = websocketSessionCache.get(sessionId);
+	if (accountEntries?.get(accountId) === entry) {
 		accountEntries.delete(accountId);
-	}
-	if (accountEntries.size === 0) {
-		websocketSessionCache.delete(sessionId);
+		if (accountEntries.size === 0) {
+			websocketSessionCache.delete(sessionId);
+		}
 	}
 }
 
@@ -1124,18 +1121,9 @@ function createCachedWebSocketRelease(
 	entry: CachedWebSocketConnection,
 ): (options?: { keep?: boolean }) => void {
 	return ({ keep } = {}) => {
-		const currentEntries = websocketSessionCache.get(sessionId);
-		const isStillCached = currentEntries?.get(accountId) === entry;
+		const isStillCached = websocketSessionCache.get(sessionId)?.get(accountId) === entry;
 		if (!keep || !isStillCached || !isWebSocketReusable(entry.socket)) {
-			closeWebSocketSilently(entry.socket);
-			if (entry.idleTimer) {
-				clearTimeout(entry.idleTimer);
-				entry.idleTimer = undefined;
-			}
-			if (isStillCached) {
-				currentEntries.delete(accountId);
-				if (currentEntries.size === 0) websocketSessionCache.delete(sessionId);
-			}
+			evictCachedWebSocketEntry(sessionId, accountId, entry);
 			return;
 		}
 		entry.busy = false;
@@ -1246,9 +1234,9 @@ async function acquireWebSocket(
 
 	let accountEntries = websocketSessionCache.get(sessionId);
 	const cached = accountEntries?.get(accountId);
-	if (cached && accountEntries) {
+	if (cached) {
 		if (!cached.busy && isWebSocketSessionExpired(cached)) {
-			evictCachedWebSocketEntry(sessionId, accountId, accountEntries, cached, "connection_age_limit");
+			evictCachedWebSocketEntry(sessionId, accountId, cached, "connection_age_limit");
 		} else if (!cached.busy && isWebSocketReusable(cached.socket)) {
 			if (cached.idleTimer) {
 				clearTimeout(cached.idleTimer);
@@ -1271,18 +1259,17 @@ async function acquireWebSocket(
 				},
 			};
 		} else {
-			evictCachedWebSocketEntry(sessionId, accountId, accountEntries, cached);
+			evictCachedWebSocketEntry(sessionId, accountId, cached);
 		}
 	}
 
 	const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
-	accountEntries = websocketSessionCache.get(sessionId);
-	const existing = accountEntries?.get(accountId);
-	if (existing && accountEntries) {
+	const existing = websocketSessionCache.get(sessionId)?.get(accountId);
+	if (existing) {
 		if (!existing.busy && isWebSocketSessionExpired(existing)) {
-			evictCachedWebSocketEntry(sessionId, accountId, accountEntries, existing, "connection_age_limit");
+			evictCachedWebSocketEntry(sessionId, accountId, existing, "connection_age_limit");
 		} else if (!existing.busy && !isWebSocketReusable(existing.socket)) {
-			evictCachedWebSocketEntry(sessionId, accountId, accountEntries, existing);
+			evictCachedWebSocketEntry(sessionId, accountId, existing);
 		} else {
 			// Another concurrent connect already populated this session/account slot;
 			// keep the cached entry intact and treat this racing socket as ephemeral.

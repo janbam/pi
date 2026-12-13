@@ -29,8 +29,8 @@ afterEach(() => {
 	}
 	closeOpenAICodexWebSocketSessions();
 	resetOpenAICodexWebSocketDebugStats();
-	vi.useRealTimers();
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 function mockToken(accountId = "acc_test"): string {
@@ -3455,6 +3455,66 @@ describe("openai-codex streaming", () => {
 		socket.complete("resp_1");
 		expect((await resultPromise).stopReason).toBe("stop");
 		expect(socket.closeCalls).toBe(2);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("replaces an idle non-reusable winner when a slower concurrent connect resolves", async () => {
+		vi.useFakeTimers();
+		ControlledRaceWebSocket.instances = [];
+		ControlledRaceWebSocket.keepOpenOnClose = false;
+		const token = mockToken();
+
+		vi.stubGlobal("WebSocket", ControlledRaceWebSocket);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("unexpected fetch", { status: 500 })),
+		);
+
+		const model = buildCodexModel("gpt-5.1-codex");
+		const context = normalizeContext({
+			systemPrompt: "You are a helpful assistant.",
+			messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+		});
+		const options = {
+			apiKey: token,
+			sessionId: "concurrent-dead-winner",
+			transport: "websocket-cached" as const,
+		};
+
+		const firstPromise = streamOpenAICodexResponses(model, context, options).result();
+		const secondPromise = streamOpenAICodexResponses(model, context, options).result();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ControlledRaceWebSocket.instances).toHaveLength(2);
+
+		const [firstSocket, secondSocket] = ControlledRaceWebSocket.instances;
+		// First socket opens, completes, releases into cache, and then becomes non-reusable (closed remotely).
+		firstSocket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		firstSocket.complete("resp_1");
+		expect((await firstPromise).stopReason).toBe("stop");
+		firstSocket.readyState = ControlledRaceWebSocket.CLOSED;
+
+		// Second socket opens, evicts the dead winner (clearing its timer), and installs itself as cached.
+		secondSocket.open();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(firstSocket.closeCalls).toBe(1);
+		expect(vi.getTimerCount()).toBe(0);
+
+		secondSocket.complete("resp_2");
+		expect((await secondPromise).stopReason).toBe("stop");
+		expect(secondSocket.closeCalls).toBe(0);
+		expect(vi.getTimerCount()).toBe(1);
+
+		// A third request reuses the second socket rather than opening a third.
+		const thirdPromise = streamOpenAICodexResponses(model, context, options).result();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ControlledRaceWebSocket.instances).toHaveLength(2);
+		expect(secondSocket.sentCount).toBe(2);
+		secondSocket.complete("resp_3");
+		expect((await thirdPromise).stopReason).toBe("stop");
+
+		cleanupSessionResources("concurrent-dead-winner");
+		expect(secondSocket.closeCalls).toBe(1);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 });
