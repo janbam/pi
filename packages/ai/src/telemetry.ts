@@ -9,7 +9,7 @@ import {
 	type TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
 import type { LazyStreamObserver } from "./api/lazy.ts";
-import type { Api, Model } from "./types.ts";
+import type { Api, AssistantMessage, Model } from "./types.ts";
 import { ownedSlice } from "./utils/text.ts";
 
 const provider = { type: "string", description: "Provider identifier.", required: true } as const;
@@ -118,6 +118,46 @@ function createInstruments(adapter: TelemetryMetrics) {
 
 const instrumentCache = new WeakMap<TelemetryMetrics, ReturnType<typeof createInstruments>>();
 
+/** Report a broken local sink once per process without flooding interactive clients. */
+let warnedAboutUsageLog = false;
+
+/** Persist only accounting fields from final chat results, independently of tracing. */
+function logUsage(requested: Model<Api>, message: AssistantMessage): void {
+	// Browsers have no local sink. Intermediate deferred results belong to the final poll.
+	if (typeof process === "undefined" || !process.getBuiltinModule || process.env.PI_AI_USAGE_LOG === "0") return;
+	if (message.stopReason === "pending" || message.stopReason === "deferred") return;
+
+	try {
+		// Select scalar fields explicitly. Provider messages and errors may contain private content.
+		const { input, output, cacheRead, cacheWrite, reasoning, cacheWrite1h } = message.usage;
+		const record = {
+			id: process.getBuiltinModule("node:crypto").randomUUID(),
+			timestamp: message.timestamp,
+			observedAt: Date.now(),
+			provider: requested.provider,
+			model: requested.id,
+			responseModel: message.responseModel,
+			responseId: message.responseId,
+			stopReason: message.stopReason,
+			usage: { input, output, cacheRead, cacheWrite, reasoning, cacheWrite1h },
+		};
+
+		// Append one complete line before short-lived CLI processes exit. Avoid static Node imports in browser builds.
+		const fs = process.getBuiltinModule("node:fs");
+		const { join } = process.getBuiltinModule("node:path");
+		const directory = join(process.getBuiltinModule("node:os").homedir(), ".local", "share", "pi-ai");
+		fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+		fs.appendFileSync(join(directory, "usage.jsonl"), `${JSON.stringify(record)}\n`, { mode: 0o600 });
+	} catch {
+		// A local logging failure must never turn a completed request into a provider error.
+		if (!warnedAboutUsageLog) {
+			warnedAboutUsageLog = true;
+			console.warn("pi-ai: could not append local usage log");
+		}
+	}
+}
+
+/** Observe one physical chat request or deferred poll in Models or the coding agent runtime. */
 export function observeModelRequest(
 	requestedModel: Model<Api>,
 	options: { telemetry?: TelemetrySpan; reasoning?: unknown } | undefined,
@@ -180,6 +220,7 @@ export function observeModelRequest(
 		},
 		onResult(message) {
 			if (message) {
+				logUsage(requestedModel, message);
 				span.setAttributes({
 					stop: message.stopReason,
 					"usage.input": message.usage.input,
