@@ -397,6 +397,8 @@ export interface MutableModels extends Models {
 }
 
 export interface CreateModelsOptions {
+	/** Application slug for local usage accounting only. Never sent to providers. */
+	clientId?: string;
 	credentials?: CredentialStore;
 	modelsStore?: ModelsStore;
 	authContext?: AuthContext;
@@ -426,6 +428,7 @@ class ModelsImpl implements MutableModels {
 	private modelsStore: ModelsStore;
 	private authContext: AuthContext;
 	private identity: ClientIdentity | undefined;
+	private readonly clientId: string | undefined;
 	private refreshGenerations = new Map<string, number>();
 	private refreshControllers = new Map<string, AbortController>();
 	private publicationChains = new Map<string, Promise<unknown>>();
@@ -435,6 +438,7 @@ class ModelsImpl implements MutableModels {
 		this.modelsStore = options?.modelsStore ?? new InMemoryModelsStore();
 		this.authContext = options?.authContext ?? defaultAuthContext();
 		this.identity = options?.identity;
+		this.clientId = options?.clientId;
 	}
 
 	setProvider(provider: Provider): void {
@@ -957,7 +961,7 @@ class ModelsImpl implements MutableModels {
 				);
 				return provider.stream(requestModel, transcript, requestOptions as ApiStreamOptions<TApi>);
 			},
-			observeModelRequest(model, options, false),
+			observeModelRequest(model, options, false, this.clientId),
 			options?.signal,
 		);
 	}
@@ -981,7 +985,7 @@ class ModelsImpl implements MutableModels {
 				const { requestModel, requestOptions } = await this.applyAuth(model, resolvedOptions);
 				return provider.streamSimple(requestModel, transcript, requestOptions as SimpleStreamOptions);
 			},
-			observeModelRequest(model, options, false),
+			observeModelRequest(model, options, false, this.clientId),
 			options?.signal,
 		);
 	}
@@ -1009,7 +1013,7 @@ class ModelsImpl implements MutableModels {
 				const { requestModel, requestOptions } = await this.applyAuth(model, options);
 				return provider.fetchDeferred(requestModel, handle, requestOptions as DeferredFetchOptions);
 			},
-			observeModelRequest(model, options, true),
+			observeModelRequest(model, options, true, this.clientId),
 			options?.signal,
 		);
 	}

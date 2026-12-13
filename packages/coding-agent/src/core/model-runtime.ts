@@ -173,6 +173,9 @@ function mergeHeaders(
 	return merged;
 }
 
+/** Attribute physical requests and deferred polls to the same local application. */
+const CLIENT_ID = "pi";
+
 /** Configured pi-ai Models collection used by coding-agent and SDK consumers. */
 export class ModelRuntime implements Models {
 	private readonly models: MutableModels;
@@ -214,7 +217,7 @@ export class ModelRuntime implements Models {
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
-		this.models = createModels({ credentials, modelsStore });
+		this.models = createModels({ credentials, modelsStore, clientId: CLIENT_ID });
 		this.rebuildProviders();
 	}
 
@@ -739,7 +742,7 @@ export class ModelRuntime implements Models {
 				);
 				return prepared.provider.stream(prepared.model, transcript, prepared.options as ApiStreamOptions<TApi>);
 			},
-			observeModelRequest(model, options, false),
+			observeModelRequest(model, options, false, CLIENT_ID),
 			options?.signal,
 		);
 	}
@@ -788,7 +791,7 @@ export class ModelRuntime implements Models {
 				return prepared.provider.streamSimple(prepared.model, transcript, prepared.options as SimpleStreamOptions);
 			},
 			// Only the physical dispatch owns usage. Virtual routing above forwards the same result.
-			observeModelRequest(model, options, false),
+			observeModelRequest(model, options, false, CLIENT_ID),
 			options?.signal,
 		);
 	}
@@ -812,7 +815,7 @@ export class ModelRuntime implements Models {
 				}
 				return prepared.provider.fetchDeferred(prepared.model, handle, prepared.options as DeferredFetchOptions);
 			},
-			observeModelRequest(model, options, true),
+			observeModelRequest(model, options, true, CLIENT_ID),
 			options?.signal,
 		);
 	}

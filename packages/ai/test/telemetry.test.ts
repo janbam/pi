@@ -71,8 +71,8 @@ function events(result: AssistantMessage): AssistantMessageEvent[] {
 	];
 }
 
-function setup(result: AssistantMessage = message()) {
-	const models = createModels();
+function setup(result: AssistantMessage = message(), clientId?: string) {
+	const models = createModels({ clientId });
 	const streamEvents = events(result);
 	const respond = () => {
 		const stream = new AssistantMessageEventStream();
@@ -113,7 +113,7 @@ describe("AI telemetry", () => {
 			result.responseModel = "reported";
 			result.usage.reasoning = 5;
 			result.usage.cacheWrite1h = 7;
-			const { models } = setup(result);
+			const { models } = setup(result, "first-app");
 			observeModelRequest(model, undefined, false).onResult?.(result);
 			expect(existsSync(file)).toBe(false);
 
@@ -126,6 +126,7 @@ describe("AI telemetry", () => {
 				id: expect.any(String),
 				timestamp: result.timestamp,
 				observedAt: expect.any(Number),
+				clientId: "first-app",
 				provider: "test",
 				model: "model",
 				responseModel: "reported",
@@ -134,6 +135,23 @@ describe("AI telemetry", () => {
 				usage: { input: 11, output: 22, cacheRead: 33, cacheWrite: 44, reasoning: 5, cacheWrite1h: 7 },
 			});
 			if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+
+			// Interleave collections to catch process-wide attribution leaking across callers.
+			const other = setup(message(), "app2").models;
+			await other.complete(model, { messages: [] });
+			await models.completeSimple(model, { messages: [] });
+			await setup().models.complete(model, { messages: [] });
+			await setup(message(), "invalid label").models.complete(model, { messages: [] });
+			await vi.waitFor(() => {
+				const lines = readFileSync(file, "utf8").trim().split("\n");
+				expect(lines.map((line) => JSON.parse(line).clientId)).toEqual([
+					"first-app",
+					"app2",
+					"first-app",
+					undefined,
+					undefined,
+				]);
+			});
 
 			// Block directory creation and verify that inference still returns its original result.
 			const blocked = join(home, "blocked");

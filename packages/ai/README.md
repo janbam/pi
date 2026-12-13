@@ -433,6 +433,8 @@ Header names are merged case-insensitively. Explicit headers override auth/model
 
 ### Client Identity
 
+Use `createModels({ clientId: "my-app" })` or `builtinModels({ clientId: "my-app" })` to label final chat results in `~/.local/share/pi-ai/usage.jsonl`. This per-instance label stays local, including on deferred polls. Use 1–64 lowercase ASCII letters, digits or hyphens, starting with a letter. Missing or invalid labels are omitted. Set `PI_AI_USAGE_LOG=0` to disable the local log.
+
 `identity` controls how requests identify the calling app to providers. Set it on `createModels()` as a default, or per request; a request's fields override the `Models` default field by field:
 
 ```typescript
