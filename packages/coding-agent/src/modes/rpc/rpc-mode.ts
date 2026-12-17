@@ -45,6 +45,10 @@ export type {
 	RpcCommand,
 	RpcExtensionUIRequest,
 	RpcExtensionUIResponse,
+	RpcNavigationOptions,
+	RpcNavigationResult,
+	RpcPauseAction,
+	RpcPauseState,
 	RpcResponse,
 	RpcSessionState,
 } from "./rpc-types.ts";
@@ -463,6 +467,42 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				return success(id, "follow_up", { disposition });
 			}
 
+			case "pause": {
+				// Explicit actions are safe to repeat across attached clients.
+				const action = command.action === undefined ? "toggle" : command.action;
+				if (action !== "toggle" && action !== "arm" && action !== "cancel") {
+					return error(id, "pause", "Expected toggle, arm or cancel");
+				}
+				if (action === "toggle" || (action === "arm") !== session.isPauseRequested) session.requestPause();
+				return success(id, "pause", { isPauseRequested: session.isPauseRequested, isPaused: session.isPaused });
+			}
+
+			case "resume": {
+				let resumed = false;
+				const run = session.resumePaused({
+					onStarted: () => {
+						resumed = true;
+					},
+				});
+				if (!resumed) return success(id, "resume", { resumed: false });
+
+				// resumePaused claims the run synchronously. Keep shutdown pending through settlement.
+				activeCommands++;
+				void run
+					.catch((cause: unknown) => {
+						process.stderr.write(`RPC resume failed: ${String(cause)}\n`);
+					})
+					.finally(() => {
+						activeCommands--;
+						checkShutdownRequested();
+					});
+				return success(id, "resume", { resumed: true });
+			}
+
+			case "abort_paused": {
+				return success(id, "abort_paused", { aborted: session.abortPausedTurn() });
+			}
+
 			case "abort": {
 				await session.abort();
 				return success(id, "abort");
@@ -487,6 +527,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 					model: session.model,
 					thinkingLevel: session.thinkingLevel,
 					isStreaming: session.isStreaming,
+					isPauseRequested: session.isPauseRequested,
+					isPaused: session.isPaused,
 					isCompacting: session.isCompacting,
 					steeringMode: session.steeringMode,
 					followUpMode: session.followUpMode,
@@ -677,6 +719,20 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			case "get_tree": {
 				const sessionManager = session.sessionManager;
 				return success(id, "get_tree", { tree: sessionManager.getTree(), leafId: sessionManager.getLeafId() });
+			}
+
+			case "navigate_tree": {
+				if (typeof command.targetId !== "string" || !command.targetId) {
+					return error(id, "navigate_tree", "Expected a non-empty targetId");
+				}
+				const current = session;
+				const result = await current.navigateTree(command.targetId, {
+					summarize: command.summarize,
+					customInstructions: command.customInstructions,
+					replaceInstructions: command.replaceInstructions,
+					label: command.label,
+				});
+				return success(id, "navigate_tree", { ...result, leafId: current.sessionManager.getLeafId() });
 			}
 
 			case "get_last_assistant_text": {

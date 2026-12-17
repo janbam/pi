@@ -11,6 +11,10 @@ export type {
 	RpcCommand,
 	RpcExtensionUIRequest,
 	RpcExtensionUIResponse,
+	RpcNavigationOptions,
+	RpcNavigationResult,
+	RpcPauseAction,
+	RpcPauseState,
 	RpcResponse,
 	RpcSessionState,
 } from "./rpc/rpc-types.ts";

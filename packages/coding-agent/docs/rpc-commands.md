@@ -91,6 +91,37 @@ Response:
 
 See [set_follow_up_mode](#set_follow_up_mode) for controlling how follow-up messages are processed.
 
+### pause
+
+Fork-owned. `RpcClient.pause(action?)` toggles a request to stop after the current tool batch. Use `"arm"` or `"cancel"` for idempotent multi-client requests. Omitting `action` selects `"toggle"`. Idle and already held sessions return their current flags.
+
+```json
+{"type":"pause","action":"arm"}
+{"type":"response","command":"pause","success":true,"data":{"isPauseRequested":true,"isPaused":false}}
+```
+
+While `isPauseRequested` is true the run is streaming. Ordinary prompts require `streamingBehavior` of `"steer"` or `"followUp"` and return `"queued"`. Without it they fail. Extension commands and intercepted input can still return `"handled"`. Queued input survives the hold. A final text response or a terminating tool batch clears the request at settlement.
+
+Watch `pause_state_change` for the hold and wait for `agent_settled` before continuing. A fresh accepted prompt while held clears the pause and starts a new run with that input.
+
+### resume
+
+Fork-owned. `RpcClient.resume()` starts the held continuation without adding input. The response acknowledges startup. Follow normal streaming events through `agent_settled`. `resumed` is false when nothing is held or while the session is streaming, settling, compacting, or navigating.
+
+```json
+{"type":"resume"}
+{"type":"response","command":"resume","success":true,"data":{"resumed":true}}
+```
+
+### abort_paused
+
+Fork-owned. `RpcClient.abortPaused()` discards a hold, persists an assistant message with `stopReason: "aborted"` (rendered as “Operation aborted”), and emits `message_start` and `message_end`. Returns `aborted: false` when nothing is held or while the session is streaming, settling, compacting, or navigating. General `abort` clears pending requests and discards holds without adding a held-turn marker.
+
+```json
+{"type":"abort_paused"}
+{"type":"response","command":"abort_paused","success":true,"data":{"aborted":true}}
+```
+
 ### abort
 
 Abort the current operation and wait for the session to become idle before responding.
@@ -170,6 +201,8 @@ Response:
     "model": {...},
     "thinkingLevel": "medium",
     "isStreaming": false,
+    "isPauseRequested": false,
+    "isPaused": false,
     "isCompacting": false,
     "steeringMode": "all",
     "followUpMode": "one-at-a-time",
@@ -747,6 +780,19 @@ Response:
   }
 }
 ```
+
+### navigate_tree
+
+Fork-owned. `RpcClient.navigateTree(targetId, options?)` moves the active leaf in the same session and discards any held continuation once navigation commits. Pick an entry ID from `get_tree`. Selecting a user or custom message moves to its parent and returns `editorText` for editing. Other entries become the leaf directly. Refresh `get_messages` for the active context.
+
+```json
+{"type":"navigate_tree","targetId":"abc123"}
+{"type":"response","command":"navigate_tree","success":true,"data":{"cancelled":false,"editorText":"Original prompt","leafId":null}}
+```
+
+Optional `summarize: true` summarizes the abandoned branch. `customInstructions` adds guidance and `replaceInstructions: true` replaces the default instructions. `label` names the summary or selected entry. A created summary is returned as `summaryEntry`. Always use the returned `leafId` (possibly `null` at the root), including after labeling or cancellation.
+
+An extension can return `cancelled: true`, preserving a held continuation. Send `abort` during summarization to cancel it (`cancelled: true`, `aborted: true`). Missing or unknown targets, busy sessions (streaming, compacting or navigating), and missing models for summarization produce `success: false` without discarding a held continuation.
 
 ### get_last_assistant_text
 

@@ -11,18 +11,47 @@ import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "..
 import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
 import type { ExecuteToolResult, ToolInfo } from "../../core/extensions/index.ts";
-import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
+import type { BranchSummaryEntry, SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
 
 // ============================================================================
 // RPC Commands (stdin)
 // ============================================================================
 
+/** Fork-owned controls for the next turn boundary. */
+export type RpcPauseAction = "toggle" | "arm" | "cancel";
+
+/** Current pause flags shared by pause and get_state. */
+export interface RpcPauseState {
+	isPauseRequested: boolean;
+	isPaused: boolean;
+}
+
+/** Optional branch summary and label settings for in-place navigation. */
+export interface RpcNavigationOptions {
+	summarize?: boolean;
+	customInstructions?: string;
+	replaceInstructions?: boolean;
+	label?: string;
+}
+
+/** The active leaf after navigation, including cancellation or a new summary. */
+export interface RpcNavigationResult {
+	cancelled: boolean;
+	aborted?: boolean;
+	editorText?: string;
+	summaryEntry?: BranchSummaryEntry;
+	leafId: string | null;
+}
+
 export type RpcCommand =
 	// Prompting
 	| { id?: string; type: "prompt"; message: string; images?: ImageContent[]; streamingBehavior?: "steer" | "followUp" }
 	| { id?: string; type: "steer"; message: string; images?: ImageContent[] }
 	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[] }
+	| { id?: string; type: "pause"; action?: RpcPauseAction }
+	| { id?: string; type: "resume" }
+	| { id?: string; type: "abort_paused" }
 	| { id?: string; type: "abort" }
 	| { id?: string; type: "clear_queue" }
 	| { id?: string; type: "new_session"; parentSession?: string }
@@ -65,6 +94,7 @@ export type RpcCommand =
 	| { id?: string; type: "get_fork_messages" }
 	| { id?: string; type: "get_entries"; since?: string }
 	| { id?: string; type: "get_tree" }
+	| ({ id?: string; type: "navigate_tree"; targetId: string } & RpcNavigationOptions)
 	| { id?: string; type: "get_last_assistant_text" }
 	| { id?: string; type: "set_session_name"; name: string }
 
@@ -104,7 +134,7 @@ export interface RpcSlashCommand {
 // RPC State
 // ============================================================================
 
-export interface RpcSessionState {
+export interface RpcSessionState extends RpcPauseState {
 	model?: Model<any>;
 	thinkingLevel: ThinkingLevel;
 	isStreaming: boolean;
@@ -135,6 +165,9 @@ export type RpcResponse =
 			success: true;
 			data: { disposition: QueuedInputDisposition };
 	  }
+	| { id?: string; type: "response"; command: "pause"; success: true; data: RpcPauseState }
+	| { id?: string; type: "response"; command: "resume"; success: true; data: { resumed: boolean } }
+	| { id?: string; type: "response"; command: "abort_paused"; success: true; data: { aborted: boolean } }
 	| { id?: string; type: "response"; command: "abort"; success: true }
 	| {
 			id?: string;
@@ -231,6 +264,7 @@ export type RpcResponse =
 			success: true;
 			data: { tree: SessionTreeNode[]; leafId: string | null };
 	  }
+	| { id?: string; type: "response"; command: "navigate_tree"; success: true; data: RpcNavigationResult }
 	| {
 			id?: string;
 			type: "response";
