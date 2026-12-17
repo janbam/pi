@@ -32,6 +32,7 @@ import {
 	type ImagesOptions,
 	type LoginOptions,
 	lazyStream,
+	logModelUsage,
 	type Message,
 	type Model,
 	type Models,
@@ -687,7 +688,7 @@ export class ModelRuntime implements Models {
 	): Promise<{
 		provider: Provider;
 		model: TModel;
-		options: Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
+		options: Omit<TOptions, keyof ModelsRequestTransforms> & ProviderRequestOptions<TModel>;
 	}> {
 		const provider = this.models.getProvider(model.provider);
 		if (!provider) throw new ModelsError("provider", `Unknown provider: ${model.provider}`);
@@ -698,8 +699,10 @@ export class ModelRuntime implements Models {
 		});
 		if (!resolution) throw new ModelsError("auth", `Provider is not configured: ${model.provider}`);
 
-		const { transformHeaders, ...rawProviderOptions } = options ?? {};
-		const providerOptions = rawProviderOptions as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
+		// Models-only options shape dispatch and accounting; providers never see them.
+		const { transformHeaders, clientId: _clientId, ...rawProviderOptions } = options ?? {};
+		const providerOptions = rawProviderOptions as Omit<TOptions, keyof ModelsRequestTransforms> &
+			ProviderRequestOptions<TModel>;
 		const requestModel: TModel = resolution.auth.baseUrl ? { ...model, baseUrl: resolution.auth.baseUrl } : model;
 		const sessionId =
 			"sessionId" in providerOptions && typeof providerOptions.sessionId === "string"
@@ -722,7 +725,7 @@ export class ModelRuntime implements Models {
 				apiKey: providerOptions.apiKey ?? resolution.auth.apiKey,
 				headers,
 				env,
-			} as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>,
+			} as Omit<TOptions, keyof ModelsRequestTransforms> & ProviderRequestOptions<TModel>,
 		};
 	}
 
@@ -846,16 +849,20 @@ export class ModelRuntime implements Models {
 		context: ImagesContext,
 		options?: ModelsImagesOptions,
 	): Promise<AssistantImages> {
+		let result: AssistantImages;
 		try {
 			assertImageModel(model);
 			const prepared = await this.prepareRequest(model, options);
 			if (!prepared.provider.generateImages) {
 				throw new ModelsError("provider", `Provider ${model.provider} does not support image generation`);
 			}
-			return await prepared.provider.generateImages(prepared.model, context, prepared.options as ImagesOptions);
+			result = await prepared.provider.generateImages(prepared.model, context, prepared.options as ImagesOptions);
 		} catch (error) {
-			return imageErrorResult(model, error, options?.signal?.aborted);
+			result = imageErrorResult(model, error, options?.signal?.aborted);
 		}
+		// Account every final result, failures included, like chat requests.
+		logModelUsage(model, result, options, CLIENT_ID);
+		return result;
 	}
 
 	async classify(
@@ -863,6 +870,7 @@ export class ModelRuntime implements Models {
 		context: ClassifierContext,
 		options?: ModelsClassifierOptions,
 	): Promise<ClassifierResult> {
+		let result: ClassifierResult;
 		try {
 			assertClassifierModel(model);
 			assertClassifierInputSupported(model, context);
@@ -870,10 +878,13 @@ export class ModelRuntime implements Models {
 			if (!prepared.provider.classify) {
 				throw new ModelsError("provider", `Provider ${model.provider} does not support classification`);
 			}
-			return await prepared.provider.classify(prepared.model, context, prepared.options as ClassifierOptions);
+			result = await prepared.provider.classify(prepared.model, context, prepared.options as ClassifierOptions);
 		} catch (error) {
-			return classifierErrorResult(model, error, options?.signal?.aborted);
+			result = classifierErrorResult(model, error, options?.signal?.aborted);
 		}
+		// Account every final result, failures included, like chat requests.
+		logModelUsage(model, result, options, CLIENT_ID);
+		return result;
 	}
 
 	login(

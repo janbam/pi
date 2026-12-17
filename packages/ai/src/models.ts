@@ -20,7 +20,7 @@ import type {
 	ProviderAuth,
 } from "./auth/types.ts";
 import { InMemoryModelsStore, type ModelsStore, type ModelsStoreEntry } from "./models-store.ts";
-import { observeModelRequest } from "./telemetry.ts";
+import { logModelUsage, observeModelRequest } from "./telemetry.ts";
 import type {
 	AnyModel,
 	Api,
@@ -118,7 +118,10 @@ export interface ModelsRefreshResult {
 	errors: ReadonlyMap<string, Error>;
 }
 
+/** Models-only request options. They shape dispatch and accounting and are never forwarded to providers. */
 export interface ModelsRequestTransforms {
+	/** Local usage-log label for this request; overrides the instance `clientId`. Never sent to providers. */
+	clientId?: string;
 	/** Transform fully assembled model/auth/request headers before provider dispatch. */
 	transformHeaders?: (headers: ProviderHeaders) => ProviderHeaders | Promise<ProviderHeaders>;
 }
@@ -908,7 +911,7 @@ class ModelsImpl implements MutableModels {
 		options: TOptions | undefined,
 	): Promise<{
 		requestModel: TModel;
-		requestOptions: Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
+		requestOptions: Omit<TOptions, keyof ModelsRequestTransforms> & ProviderRequestOptions<TModel>;
 	}> {
 		this.requireProvider(model);
 		const resolution = await this.getAuth(model, {
@@ -933,14 +936,14 @@ class ModelsImpl implements MutableModels {
 		if (options?.transformHeaders) headers = await options.transformHeaders(headers ?? {});
 		const env = resolution.env || options?.env ? { ...(resolution.env ?? {}), ...(options?.env ?? {}) } : undefined;
 		const identity = mergeClientIdentity(this.identity, options?.identity);
-		const { transformHeaders: _transformHeaders, ...providerOptions } = options ?? {};
+		const { transformHeaders: _transformHeaders, clientId: _clientId, ...providerOptions } = options ?? {};
 		const requestOptions = {
 			...providerOptions,
 			apiKey,
 			headers,
 			env,
 			...(identity === undefined ? {} : { identity }),
-		} as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
+		} as Omit<TOptions, keyof ModelsRequestTransforms> & ProviderRequestOptions<TModel>;
 
 		return { requestModel, requestOptions };
 	}
@@ -1044,6 +1047,7 @@ class ModelsImpl implements MutableModels {
 		context: ImagesContext,
 		options?: ModelsImagesOptions,
 	): Promise<AssistantImages> {
+		let result: AssistantImages;
 		try {
 			assertImageModel(model);
 			const provider = this.requireProvider(model);
@@ -1051,10 +1055,13 @@ class ModelsImpl implements MutableModels {
 				throw new ModelsError("provider", `Provider ${model.provider} does not support image generation`);
 			}
 			const { requestModel, requestOptions } = await this.applyAuth(model, options);
-			return await provider.generateImages(requestModel, context, requestOptions);
+			result = await provider.generateImages(requestModel, context, requestOptions);
 		} catch (error) {
-			return imageErrorResult(model, error, options?.signal?.aborted);
+			result = imageErrorResult(model, error, options?.signal?.aborted);
 		}
+		// Account every final result, failures included, like chat requests.
+		logModelUsage(model, result, options, this.clientId);
+		return result;
 	}
 
 	async classify(
@@ -1062,6 +1069,7 @@ class ModelsImpl implements MutableModels {
 		context: ClassifierContext,
 		options?: ModelsClassifierOptions,
 	): Promise<ClassifierResult> {
+		let result: ClassifierResult;
 		try {
 			assertClassifierModel(model);
 			assertClassifierInputSupported(model, context);
@@ -1070,10 +1078,13 @@ class ModelsImpl implements MutableModels {
 				throw new ModelsError("provider", `Provider ${model.provider} does not support classification`);
 			}
 			const { requestModel, requestOptions } = await this.applyAuth(model, options);
-			return await provider.classify(requestModel, context, requestOptions);
+			result = await provider.classify(requestModel, context, requestOptions);
 		} catch (error) {
-			return classifierErrorResult(model, error, options?.signal?.aborted);
+			result = classifierErrorResult(model, error, options?.signal?.aborted);
 		}
+		// Account every final result, failures included, like chat requests.
+		logModelUsage(model, result, options, this.clientId);
+		return result;
 	}
 }
 

@@ -7,7 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lazyStream } from "../src/api/lazy.ts";
 import { AI_TELEMETRY_SCHEMA, createModels, createProvider } from "../src/models.ts";
 import { observeModelRequest } from "../src/telemetry.ts";
-import type { AssistantMessage, AssistantMessageEvent, DeferredHandle, Model } from "../src/types.ts";
+import type {
+	AssistantImages,
+	AssistantMessage,
+	AssistantMessageEvent,
+	ClassifierModel,
+	ClassifierResult,
+	DeferredHandle,
+	ImageModel,
+	Model,
+} from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 import { collectGarbage } from "./memory-helpers.ts";
 
@@ -74,7 +83,9 @@ function events(result: AssistantMessage): AssistantMessageEvent[] {
 function setup(result: AssistantMessage = message(), clientId?: string) {
 	const models = createModels({ clientId });
 	const streamEvents = events(result);
-	const respond = () => {
+	const received: unknown[] = [];
+	const respond = (_model: unknown, _context: unknown, options: unknown) => {
+		received.push(options);
 		const stream = new AssistantMessageEventStream();
 		for (const event of streamEvents) stream.push(event);
 		stream.end(result);
@@ -88,7 +99,7 @@ function setup(result: AssistantMessage = message(), clientId?: string) {
 			api: { stream: respond, streamSimple: respond, fetchDeferred: respond },
 		}),
 	);
-	return { models, streamEvents };
+	return { models, streamEvents, received };
 }
 
 async function settled(telemetry: InMemoryTelemetryContext): Promise<void> {
@@ -113,7 +124,7 @@ describe("AI telemetry", () => {
 			result.responseModel = "reported";
 			result.usage.reasoning = 5;
 			result.usage.cacheWrite1h = 7;
-			const { models } = setup(result, "first-app");
+			const { models, received } = setup(result, "first-app");
 			observeModelRequest(model, undefined, false).onResult?.(result);
 			expect(existsSync(file)).toBe(false);
 
@@ -142,6 +153,10 @@ describe("AI telemetry", () => {
 			await models.completeSimple(model, { messages: [] });
 			await setup().models.complete(model, { messages: [] });
 			await setup(message(), "invalid label").models.complete(model, { messages: [] });
+			// A request label overrides the instance label for that request only and never reaches the provider.
+			await models.completeSimple(model, { messages: [] }, { clientId: "per-request" });
+			await models.completeSimple(model, { messages: [] });
+			expect(received.at(-2)).not.toHaveProperty("clientId");
 			await vi.waitFor(() => {
 				const lines = readFileSync(file, "utf8").trim().split("\n");
 				expect(lines.map((line) => JSON.parse(line).clientId)).toEqual([
@@ -150,6 +165,8 @@ describe("AI telemetry", () => {
 					"first-app",
 					undefined,
 					undefined,
+					"per-request",
+					"first-app",
 				]);
 			});
 
@@ -165,6 +182,84 @@ describe("AI telemetry", () => {
 			} finally {
 				warning.mockRestore();
 			}
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("logs image and classifier usage with the request or instance label", async () => {
+		const home = mkdtempSync(join(tmpdir(), "pi-usage-"));
+		const file = join(home, ".local", "share", "pi-ai", "usage.jsonl");
+		vi.stubEnv("HOME", home);
+		vi.stubEnv("USERPROFILE", home);
+		vi.stubEnv("PI_AI_USAGE_LOG", undefined);
+		try {
+			const base = { provider: "test", baseUrl: "https://example.test", input: ["text" as const], cost: model.cost };
+			const imageModel: ImageModel<"image-test"> = {
+				...base,
+				type: "image",
+				id: "painter",
+				name: "Painter",
+				api: "image-test",
+				output: ["image"],
+			};
+			const classifierModel: ClassifierModel<"classifier-test"> = {
+				...base,
+				type: "classifier",
+				id: "judge",
+				name: "Judge",
+				api: "classifier-test",
+				contextWindow: 1000,
+			};
+			const usage = { ...message().usage, input: 5, output: 6 };
+			const received: unknown[] = [];
+			const models = createModels({ clientId: "host" });
+			models.setProvider(
+				createProvider({
+					id: "test",
+					models: [imageModel, classifierModel],
+					auth: { apiKey: { name: "Test", resolve: async () => ({ auth: {} }) } },
+					images: {
+						"image-test": {
+							generateImages: async (requested, _context, options): Promise<AssistantImages> => {
+								received.push(options);
+								const { api, provider, id } = requested;
+								return { api, provider, model: id, output: [], usage, stopReason: "stop", timestamp: 1 };
+							},
+						},
+					},
+					classifiers: {
+						// No reported token counts: the record still accounts the request, without usage.
+						"classifier-test": {
+							classify: async (requested, _context, options): Promise<ClassifierResult> => {
+								received.push(options);
+								const { api, provider, id } = requested;
+								return { api, provider, model: id, answers: {}, stopReason: "stop", timestamp: 2 };
+							},
+						},
+					},
+				}),
+			);
+
+			await models.generateImages(imageModel, { input: [] }, { clientId: "ext" });
+			await models.classify(classifierModel, { state: {}, questions: {} });
+			for (const options of received) expect(options).not.toHaveProperty("clientId");
+			await vi.waitFor(() => {
+				const records = readFileSync(file, "utf8")
+					.trim()
+					.split("\n")
+					.map((line) => JSON.parse(line));
+				expect(records).toEqual([
+					expect.objectContaining({
+						clientId: "ext",
+						model: "painter",
+						stopReason: "stop",
+						usage: expect.objectContaining({ input: 5, output: 6 }),
+					}),
+					expect.objectContaining({ clientId: "host", model: "judge", stopReason: "stop" }),
+				]);
+				expect(records[1]).not.toHaveProperty("usage");
+			});
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}

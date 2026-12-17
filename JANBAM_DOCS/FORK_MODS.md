@@ -4,11 +4,11 @@ Deliberate behavioral divergences of this fork (`janbam/pi-mono`) from upstream.
 
 ## Local pi-ai usage log
 
-The fork appends one accounting record per final Models chat result to `~/.local/share/pi-ai/usage.jsonl` by default in Node and Bun. Set `PI_AI_USAGE_LOG=0` to opt out, including for synthetic workloads. The upstream tracing adapter remains optional. The observer excludes intermediate deferred results, prompts, content, headers, costs and error text. A failed append warns once and leaves inference intact.
+The fork appends one accounting record per final Models chat, image generation and classifier result to `~/.local/share/pi-ai/usage.jsonl` by default in Node and Bun. Set `PI_AI_USAGE_LOG=0` to opt out, including for synthetic workloads. The upstream tracing adapter remains optional. The observer excludes intermediate deferred results, prompts, content, headers, costs and error text. A failed append warns once and leaves inference intact.
 
-Each record has a local UUID, message timestamp and observation time in Unix milliseconds, requested provider and model, available response model and ID, stop reason and normalized token components. Requests internal to a provider bypass this observer.
+Each record has a local UUID, message timestamp and observation time in Unix milliseconds, requested provider and model, available response model and ID, stop reason and normalized token components. Image and classifier records omit `usage` when the service reports no token counts. An optional `clientId` label attributes the record to the calling application: `createModels({ clientId })` sets the instance default, Pi's runtime uses `pi`, and a request's `clientId` option overrides either, so extensions calling `ctx.modelRegistry.completeSimple(...)`, `classify(...)` or `generateImages(...)` can label their own requests. The label never reaches providers; malformed labels are omitted. Requests internal to a provider bypass this observer.
 
-The shared observer in `packages/ai/src/telemetry.ts` also runs at physical dispatch in `packages/coding-agent/src/core/model-runtime.ts`. Virtual routing forwards that result once. Coverage lives in `packages/ai/test/telemetry.test.ts` and `packages/coding-agent/test/model-runtime-cloudflare-compat.test.ts`.
+The shared observer and `logModelUsage` in `packages/ai/src/telemetry.ts` also run at physical dispatch in `packages/coding-agent/src/core/model-runtime.ts`. Virtual routing forwards that result once. Coverage lives in `packages/ai/test/telemetry.test.ts` and `packages/coding-agent/test/model-runtime-cloudflare-compat.test.ts`.
 
 ## Extensions can persist session-global state outside the conversation tree
 
