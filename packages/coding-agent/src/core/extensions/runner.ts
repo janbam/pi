@@ -288,18 +288,110 @@ function sameMessages(left: AgentMessage[], right: AgentMessage[]): boolean {
  * Re-attach the prompt and tool state after a `context` handler. Handlers only see the
  * conversation; the system messages belong to Pi. An unchanged conversation keeps every
  * system message in place, so models with mid-conversation support keep their cached
- * prefix. A changed one gets the replayed prompt sections and tool declarations as one
- * leading system message, so pruning, windowing, or slicing from a compaction summary
- * cannot drop them.
+ * prefix. When a handler modifies the conversation (for example trimming an older prefix
+ * at a window or compaction boundary), system messages at or before the first surviving
+ * conversation message are replayed into one leading system message, while later
+ * mid-conversation system messages stay anchored relative to surviving message references
+ * so earlier cached prefixes and reasoning bindings remain intact. If no original message
+ * references survive in strictly increasing order, every system message is replayed into
+ * the leading head.
  */
+// JBMOD: preserve mid-conversation system messages in place across `context` transforms
+// instead of folding all system deltas back into the leading head (prevents prefix_mismatch).
 function restoreSystemMessages(
 	current: AgentMessage[],
 	visible: AgentMessage[],
 	returned: AgentMessage[],
 ): AgentMessage[] {
 	if (sameMessages(returned, visible)) return current;
-	const head = getCurrentSystemMessage(current);
-	return head ? [head, ...returned] : returned;
+
+	const systemSlots: AgentMessage[][] = Array.from({ length: visible.length + 1 }, () => []);
+	let visibleSlot = 0;
+	let hasSystem = false;
+	for (const message of current) {
+		if (message.role === "system") {
+			systemSlots[visibleSlot]!.push(message);
+			hasSystem = true;
+		} else {
+			visibleSlot++;
+		}
+	}
+	if (!hasSystem) return returned;
+
+	const visibleIndexByRef = new Map<AgentMessage, number>();
+	let hasDuplicateVisibleRef = false;
+	for (let i = 0; i < visible.length; i++) {
+		const message = visible[i]!;
+		if (visibleIndexByRef.has(message)) {
+			hasDuplicateVisibleRef = true;
+			break;
+		}
+		visibleIndexByRef.set(message, i);
+	}
+
+	const anchors: Array<{ visIdx: number; retIdx: number }> = [];
+	let monotonic = !hasDuplicateVisibleRef;
+	let lastVisIdx = -1;
+	if (monotonic) {
+		for (let retIdx = 0; retIdx < returned.length; retIdx++) {
+			const visIdx = visibleIndexByRef.get(returned[retIdx]!);
+			if (visIdx === undefined) continue;
+			if (visIdx <= lastVisIdx) {
+				monotonic = false;
+				break;
+			}
+			anchors.push({ visIdx, retIdx });
+			lastVisIdx = visIdx;
+		}
+	}
+
+	if (!monotonic || anchors.length === 0) {
+		const head = getCurrentSystemMessage(current);
+		return head ? [head, ...returned] : returned;
+	}
+
+	const firstAnchor = anchors[0]!;
+	const headSystems: AgentMessage[] = [];
+	for (let slot = 0; slot <= firstAnchor.visIdx; slot++) {
+		headSystems.push(...systemSlots[slot]!);
+	}
+	const head = getCurrentSystemMessage(headSystems);
+
+	const insertAt = new Map<number, AgentMessage[]>();
+	const pushAt = (index: number, messages: AgentMessage[]) => {
+		if (messages.length === 0) return;
+		const existing = insertAt.get(index);
+		if (existing) existing.push(...messages);
+		else insertAt.set(index, [...messages]);
+	};
+
+	for (let a = 0; a < anchors.length; a++) {
+		const prev = anchors[a]!;
+		const next = anchors[a + 1];
+		const slotEnd = next ? next.visIdx : visible.length;
+		for (let slot = prev.visIdx + 1; slot <= slotEnd; slot++) {
+			const sysMsgs = systemSlots[slot]!;
+			if (sysMsgs.length === 0) continue;
+			if (slot === prev.visIdx + 1) {
+				pushAt(prev.retIdx + 1, sysMsgs);
+			} else if (next) {
+				pushAt(next.retIdx, sysMsgs);
+			} else {
+				pushAt(returned.length, sysMsgs);
+			}
+		}
+	}
+
+	const result: AgentMessage[] = [];
+	if (head) result.push(head);
+	for (let retIdx = 0; retIdx < returned.length; retIdx++) {
+		const before = insertAt.get(retIdx);
+		if (before) result.push(...before);
+		result.push(returned[retIdx]!);
+	}
+	const trailing = insertAt.get(returned.length);
+	if (trailing) result.push(...trailing);
+	return result;
 }
 
 export async function emitProjectTrustEvent(

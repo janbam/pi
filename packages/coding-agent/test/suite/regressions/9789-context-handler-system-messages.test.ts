@@ -153,6 +153,90 @@ describe("context handlers and system messages", () => {
 		expect(getCurrentSystemPrompt(request.messages)).toContain(harness.session.systemPrompt);
 		expect(getCurrentSystemPrompt(request.messages)).toContain("ephemeral reminder");
 	});
+
+	it("keeps mid-conversation system deltas in place when a context handler trims an older prefix", async () => {
+		let turn = 0;
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", (event) => {
+						turn++;
+						if (turn >= 2) event.systemPromptOptions.sections.early_delta = "Early delta.";
+						if (turn >= 3) event.systemPromptOptions.sections.late_delta = "Late delta.";
+					});
+					// Simulate a window-trimming extension (e.g. pi-agent-comms) that drops the
+					// first turn and prepends a carried message while keeping later message refs.
+					pi.on("context", async (event) => {
+						if (event.messages.length <= 2) return undefined;
+						return {
+							messages: [
+								{ role: "user", content: [{ type: "text", text: "carried tail" }], timestamp: 0 },
+								...event.messages.slice(2),
+							],
+						};
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+		await harness.session.prompt("first");
+		await harness.session.prompt("second");
+		const getRequest = captureRequest(harness, "three");
+
+		await harness.session.prompt("third");
+
+		const request = getRequest();
+		const systemIndices = request.messages
+			.map((message, index) => (message.role === "system" ? index : -1))
+			.filter((index) => index >= 0);
+
+		// early_delta preceded the first surviving message ("second") so it folds into head;
+		// late_delta followed "two" (surviving) so it must stay in place before "third" instead
+		// of mutating head and breaking earlier cached prefixes / GPT reasoning bindings.
+		expect(systemIndices).toEqual([0, request.messages.length - 2]);
+		const head = request.messages[0];
+		const late = request.messages[systemIndices[1]!];
+		expect(head?.role).toBe("system");
+		if (head?.role === "system") {
+			expect(head.sections?.early_delta).toBe("<early_delta>\nEarly delta.\n</early_delta>");
+			expect(head.sections?.late_delta).toBeUndefined();
+		}
+		expect(late?.role).toBe("system");
+		if (late?.role === "system") {
+			expect(late.sections).toEqual({ late_delta: "<late_delta>\nLate delta.\n</late_delta>" });
+		}
+		expect(getCurrentSystemPrompt(request.messages)).toContain("Early delta.");
+		expect(getCurrentSystemPrompt(request.messages)).toContain("Late delta.");
+		expect(toolNames(request)).toEqual(harness.session.getActiveToolNames());
+	});
+
+	it("falls back to folding all system messages into head when a context handler clones or reorders messages", async () => {
+		let turn = 0;
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", (event) => {
+						if (++turn === 2) event.systemPromptOptions.sections.late_delta = "Late delta.";
+					});
+					pi.on("context", async (event) => ({
+						messages: event.messages.map((message) => ({ ...message })),
+					}));
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("one")]);
+		await harness.session.prompt("first");
+		const getRequest = captureRequest(harness, "two");
+
+		await harness.session.prompt("second");
+
+		const request = getRequest();
+		const systemMessages = request.messages.filter((message) => message.role === "system");
+		expect(systemMessages).toHaveLength(1);
+		expect(getCurrentSystemPrompt(request.messages)).toContain("Late delta.");
+	});
 });
 
 describe("context_with_system handlers", () => {
