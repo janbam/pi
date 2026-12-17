@@ -429,11 +429,11 @@ provider auth headers -> model.headers -> explicit options.headers -> transformH
 
 Header names are merged case-insensitively. Explicit headers override auth/model headers, and the transform has final control; returning `null` for a header suppresses lower-level defaults that support deletion.
 
-`transformHeaders` belongs to `Models`, not `Provider`. A `Models` implementation must consume it and remove it before calling `Provider.stream*()`. Provider implementations continue receiving ordinary `ApiStreamOptions` or `SimpleStreamOptions` and never handle the transform themselves. Use this option instead of calling `getAuth(model)` before `stream*()`, which would resolve request auth twice.
+`transformHeaders` and `clientId` (see Client Identity) belong to `Models`, not `Provider`. A `Models` implementation must consume every `ModelsRequestTransforms` field and remove it before calling a provider. Provider implementations continue receiving ordinary `ApiStreamOptions` or `SimpleStreamOptions` and never handle the transform themselves. Use this option instead of calling `getAuth(model)` before `stream*()`, which would resolve request auth twice.
 
 ### Client Identity
 
-Use `createModels({ clientId: "my-app" })` or `builtinModels({ clientId: "my-app" })` to label final chat results in `~/.local/share/pi-ai/usage.jsonl`. This per-instance label stays local, including on deferred polls. Use 1–64 lowercase ASCII letters, digits or hyphens, starting with a letter. Missing or invalid labels are omitted. Set `PI_AI_USAGE_LOG=0` to disable the local log.
+Use `createModels({ clientId: "my-app" })` or `builtinModels({ clientId: "my-app" })` to label final chat, image and classifier results in `~/.local/share/pi-ai/usage.jsonl` (records omit `usage` when the service reports no token counts). This per-instance label stays local, including on deferred polls. A request's `clientId` option overrides it for that request, e.g. `models.completeSimple(model, context, { clientId: "my-extension" })` on a shared instance. Use 1–64 lowercase ASCII letters, digits or hyphens, starting with a letter. Missing or invalid labels are omitted. Set `PI_AI_USAGE_LOG=0` to disable the local log.
 
 `identity` controls how requests identify the calling app to providers. Set it on `createModels()` as a default, or per request; a request's fields override the `Models` default field by field:
 

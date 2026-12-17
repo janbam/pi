@@ -17,6 +17,7 @@
 - Added foreground agent-run usage summaries with uncached input, output, cache reads, cache writes, and total cost; compaction and branch-summary usage remains separate.
 - Added backward thinking level cycling via `app.thinking.cycleBackward` (default `Ctrl+Alt+T`, distinguishable from `Ctrl+T` in legacy terminal encoding); `Ctrl+T` cycles forward.
 - Added optional `direction` (`"forward"`/`"backward"`) to RPC `cycle_thinking_level` and `RpcClient.cycleThinkingLevel()`.
+- Extensions can label their own requests in the local pi-ai usage log: a `clientId` option on `ctx.modelRegistry` chat, `classify()` and `generateImages()` calls, e.g. `completeSimple(model, context, { clientId: "my-extension" })`, overrides the default `pi` label for that request. Classifier and image results are now logged too.
 
 ### Changed
 

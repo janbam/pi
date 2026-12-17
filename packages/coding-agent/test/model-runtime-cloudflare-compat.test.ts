@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createProvider, type ImageModel } from "@earendil-works/pi-ai";
 import { complete, resetApiProviders } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
@@ -51,7 +52,7 @@ const CLOUDFLARE_COMPAT_URL = "https://gateway.ai.cloudflare.com/v1/test-account
 
 describe("ModelRegistry Cloudflare compat streaming", () => {
 	it("logs a physical coding-agent request once through the pi-ai usage observer", async () => {
-		const { modelRuntime } = await createCloudflareRuntime();
+		const { modelRuntime, modelRegistry } = await createCloudflareRuntime();
 		const model = modelRuntime.getModel("cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3");
 		const home = mkdtempSync(join(tmpdir(), "runtime-usage-"));
 		vi.stubEnv("HOME", home);
@@ -70,6 +71,75 @@ describe("ModelRegistry Cloudflare compat streaming", () => {
 					responseId: "chatcmpl-test",
 					usage: { input: 1, output: 1 },
 				});
+			});
+
+			// Extensions share Pi's runtime and label their own requests per call.
+			await modelRegistry.completeSimple(model!, { messages: [] }, { fetch, clientId: "pi-recast" });
+			await vi.waitFor(() => {
+				const lines = readFileSync(file, "utf8").trim().split("\n");
+				expect(lines.map((line) => JSON.parse(line).clientId)).toEqual(["pi", "pi-recast"]);
+			});
+
+			// Virtual routing re-dispatches to the physical model and must keep the request label.
+			modelRegistry.registerVirtualModel({
+				provider: "router",
+				id: "auto",
+				name: "Auto",
+				route: () => ({ model: model!, thinkingLevel: "off" }),
+			});
+			await modelRuntime.refresh({ allowNetwork: false });
+			const virtual = modelRuntime.getModel("router", "auto")!;
+			await modelRegistry.completeSimple(virtual, { messages: [] }, { fetch, clientId: "pi-recast-routed" });
+			await vi.waitFor(() => {
+				const last = JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1)!);
+				expect(last).toMatchObject({ clientId: "pi-recast-routed", provider: "cloudflare-ai-gateway" });
+			});
+
+			// Image generation is accounted like chat, with the same labelling.
+			const imageModel: ImageModel<"image-test"> = {
+				type: "image",
+				id: "painter",
+				name: "Painter",
+				api: "image-test",
+				provider: "image-test",
+				baseUrl: "https://example.test",
+				input: ["text"],
+				output: ["image"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			};
+			const usage = { input: 3, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 7 };
+			const received: unknown[] = [];
+			modelRegistry.registerProvider(
+				createProvider({
+					id: "image-test",
+					models: [imageModel],
+					auth: { apiKey: { name: "Test", resolve: async () => ({ auth: {} }) } },
+					images: {
+						"image-test": {
+							generateImages: async (requested, _context, options) => {
+								received.push(options);
+								return {
+									api: requested.api,
+									provider: requested.provider,
+									model: requested.id,
+									output: [],
+									usage: { ...usage, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+									stopReason: "stop",
+									timestamp: 1,
+								};
+							},
+						},
+					},
+				}),
+			);
+			const images = await modelRegistry.generateImages(imageModel, { input: [] }, { clientId: "pi-recast" });
+			expect(images.stopReason, images.errorMessage).toBe("stop");
+			// The runtime strips the Models-only label before provider dispatch.
+			expect(received).toHaveLength(1);
+			expect(received[0]).not.toHaveProperty("clientId");
+			await vi.waitFor(() => {
+				const last = JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1)!);
+				expect(last).toMatchObject({ clientId: "pi-recast", model: "painter", usage: { input: 3, output: 4 } });
 			});
 		} finally {
 			vi.unstubAllEnvs();

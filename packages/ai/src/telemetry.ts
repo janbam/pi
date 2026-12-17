@@ -9,7 +9,7 @@ import {
 	type TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
 import type { LazyStreamObserver } from "./api/lazy.ts";
-import type { Api, AssistantMessage, Model } from "./types.ts";
+import type { Api, Model, Usage } from "./types.ts";
 import { ownedSlice } from "./utils/text.ts";
 
 const provider = { type: "string", description: "Provider identifier.", required: true } as const;
@@ -121,27 +121,54 @@ const instrumentCache = new WeakMap<TelemetryMetrics, ReturnType<typeof createIn
 /** Report a broken local sink once per process without flooding interactive clients. */
 let warnedAboutUsageLog = false;
 
-/** Persist only accounting fields from final chat results, independently of tracing. */
-function logUsage(requested: Model<Api>, message: AssistantMessage, clientId?: string): void {
+/** Final result fields the local usage log reads from chat, image and classifier results. */
+export interface UsageLogResult {
+	timestamp: number;
+	stopReason: string;
+	responseModel?: string;
+	responseId?: string;
+	/** Absent when the service reports no token counts; the record then omits `usage`. */
+	usage?: Usage;
+}
+
+/**
+ * Append one local accounting record for a final model result, independently of tracing.
+ * The label is the request's `clientId`, else `defaultClientId` of the calling Models instance.
+ * Never throws: a failed append warns once per process.
+ */
+export function logModelUsage(
+	requested: { provider: string; id: string },
+	result: UsageLogResult,
+	options: { clientId?: string } | undefined,
+	defaultClientId?: string,
+): void {
 	// Browsers have no local sink. Intermediate deferred results belong to the final poll.
 	if (typeof process === "undefined" || !process.getBuiltinModule || process.env.PI_AI_USAGE_LOG === "0") return;
-	if (message.stopReason === "pending" || message.stopReason === "deferred") return;
+	if (result.stopReason === "pending" || result.stopReason === "deferred") return;
 
 	try {
-		// Select scalar fields explicitly. Provider messages and errors may contain private content.
-		const { input, output, cacheRead, cacheWrite, reasoning, cacheWrite1h } = message.usage;
+		const clientId = options?.clientId ?? defaultClientId;
+		// Select scalar fields explicitly. Provider results and errors may contain private content.
+		const usage = result.usage;
 		const record = {
 			id: process.getBuiltinModule("node:crypto").randomUUID(),
-			timestamp: message.timestamp,
+			timestamp: result.timestamp,
 			observedAt: Date.now(),
 			// Discard malformed labels without losing the observation.
 			clientId: typeof clientId === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(clientId) ? clientId : undefined,
 			provider: requested.provider,
 			model: requested.id,
-			responseModel: message.responseModel,
-			responseId: message.responseId,
-			stopReason: message.stopReason,
-			usage: { input, output, cacheRead, cacheWrite, reasoning, cacheWrite1h },
+			responseModel: result.responseModel,
+			responseId: result.responseId,
+			stopReason: result.stopReason,
+			usage: usage && {
+				input: usage.input,
+				output: usage.output,
+				cacheRead: usage.cacheRead,
+				cacheWrite: usage.cacheWrite,
+				reasoning: usage.reasoning,
+				cacheWrite1h: usage.cacheWrite1h,
+			},
 		};
 
 		// Append one complete line before short-lived CLI processes exit. Avoid static Node imports in browser builds.
@@ -159,12 +186,15 @@ function logUsage(requested: Model<Api>, message: AssistantMessage, clientId?: s
 	}
 }
 
-/** Observe one physical chat request or deferred poll in Models or the coding agent runtime. */
+/**
+ * Observe one physical chat request or deferred poll in Models or the coding agent runtime.
+ * Usage-log labelling follows `logModelUsage`.
+ */
 export function observeModelRequest(
 	requestedModel: Model<Api>,
-	options: { telemetry?: TelemetrySpan; reasoning?: unknown } | undefined,
+	options: { telemetry?: TelemetrySpan; reasoning?: unknown; clientId?: string } | undefined,
 	poll: boolean,
-	clientId?: string,
+	defaultClientId?: string,
 ): LazyStreamObserver {
 	const started = performance.now();
 	const attributes = { provider: requestedModel.provider, model: requestedModel.id };
@@ -223,7 +253,7 @@ export function observeModelRequest(
 		},
 		onResult(message) {
 			if (message) {
-				logUsage(requestedModel, message, clientId);
+				logModelUsage(requestedModel, message, options, defaultClientId);
 				span.setAttributes({
 					stop: message.stopReason,
 					"usage.input": message.usage.input,

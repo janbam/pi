@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Added a per-request `clientId` option on `Models` requests that overrides the instance `clientId` label in the local usage log. It is never sent to providers: custom `Models` implementations must strip it before provider dispatch, like `transformHeaders`.
+- The local usage log now also records `classify()` and `generateImages()` results, failures included; records omit `usage` when the service reports no token counts.
+
 ## [1.10.0] - 2026-12-11
 
 ### Added
