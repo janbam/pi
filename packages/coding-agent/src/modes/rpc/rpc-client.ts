@@ -14,7 +14,16 @@ import type { ExecuteToolResult, ToolInfo } from "../../core/extensions/index.ts
 import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
 import type { JsonAgentSessionEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
-import type { RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand } from "./rpc-types.ts";
+import type {
+	RpcCommand,
+	RpcNavigationOptions,
+	RpcNavigationResult,
+	RpcPauseAction,
+	RpcPauseState,
+	RpcResponse,
+	RpcSessionState,
+	RpcSlashCommand,
+} from "./rpc-types.ts";
 
 // ============================================================================
 // Types
@@ -219,6 +228,21 @@ export class RpcClient {
 	async followUp(message: string, images?: ImageContent[]): Promise<QueuedInputDisposition> {
 		const response = await this.send({ type: "follow_up", message, images });
 		return this.getData<{ disposition: QueuedInputDisposition }>(response).disposition;
+	}
+
+	/** Arm or cancel a turn-boundary pause and return the resulting state. */
+	async pause(action: RpcPauseAction = "toggle"): Promise<RpcPauseState> {
+		return this.getData(await this.send({ type: "pause", action }));
+	}
+
+	/** Report whether continuation started. Observe agent_settled for completion. */
+	async resume(): Promise<{ resumed: boolean }> {
+		return this.getData(await this.send({ type: "resume" }));
+	}
+
+	/** Discard a held continuation and append the aborted assistant marker. */
+	async abortPaused(): Promise<{ aborted: boolean }> {
+		return this.getData(await this.send({ type: "abort_paused" }));
 	}
 
 	/**
@@ -429,6 +453,11 @@ export class RpcClient {
 	async getTree(): Promise<{ tree: SessionTreeNode[]; leafId: string | null }> {
 		const response = await this.send({ type: "get_tree" });
 		return this.getData<{ tree: SessionTreeNode[]; leafId: string | null }>(response);
+	}
+
+	/** Move the active leaf within this session and return any text for the editor. */
+	async navigateTree(targetId: string, options: RpcNavigationOptions = {}): Promise<RpcNavigationResult> {
+		return this.getData(await this.send({ ...options, type: "navigate_tree", targetId }));
 	}
 
 	/**

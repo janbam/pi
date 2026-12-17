@@ -205,6 +205,7 @@ export type AgentSessionEvent =
 			willRetry: boolean;
 	  }
 	| { type: "agent_settled"; aborted: boolean }
+	| { type: "pause_state_change"; isPauseRequested: boolean; isPaused: boolean }
 	| {
 			type: "queue_update";
 			steering: readonly string[];
@@ -471,9 +472,8 @@ export class AgentSession {
 	 */
 	private _failedResponse: AssistantMessage | undefined;
 
-	// Pause state: escape holds the run at the next turn boundary instead of aborting it
-	private _pauseRequested = false;
-	private _pausedResumable = false;
+	/** A turn-boundary hold consumes its request atomically. */
+	private _pauseState: "inactive" | "requested" | "held" = "inactive";
 	/** Early-termination hints of the current turn's finalized tool results by call id; consumed by the pause hook. */
 	private readonly _toolCallTerminates = new Map<string, boolean>();
 
@@ -2223,7 +2223,7 @@ export class AgentSession {
 			this._toolCallTerminates.clear();
 			// Error and aborted turns are hard exits whose decisions the loop ignores; never consume a pause on them.
 			if (
-				!this._pauseRequested ||
+				!this.isPauseRequested ||
 				turn.toolResults.length === 0 ||
 				batchTerminates ||
 				stopReason === "error" ||
@@ -2232,8 +2232,7 @@ export class AgentSession {
 				return previousDecision;
 			}
 			// Consume the request and hold the run before the next LLM call; queues stay untouched for resume.
-			this._pauseRequested = false;
-			this._pausedResumable = true;
+			this._setPauseState("held");
 			return { action: "end" };
 		};
 	}
@@ -2308,7 +2307,7 @@ export class AgentSession {
 				continue;
 			}
 			// A held pause is not settled: agent_before_settle fires once the resumed run really ends.
-			if (this._pausedResumable) break;
+			if (this.isPaused) break;
 			if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
 			if (this._agentRunAbortRequested) break;
 			await this.agent.continue();
@@ -2320,11 +2319,11 @@ export class AgentSession {
 		if (this._agentRunAbortRequested) this._finishCancelledRetry();
 		this._failedResponse = undefined;
 		// A held run resumes with the same per-run prompt; discarding the hold clears it instead.
-		if (!this._pausedResumable) this._runSystemPromptOptions = undefined;
+		if (!this.isPaused) this._runSystemPromptOptions = undefined;
 		this._flushPendingBashMessages();
 		this._flushPendingCustomMessages();
 		// An unconsumed pause request must not leak into the next run.
-		this._pauseRequested = false;
+		if (this.isPauseRequested) this._setPauseState("inactive");
 		await this._emitAgentSettled();
 	}
 
@@ -2391,7 +2390,7 @@ export class AgentSession {
 		// A landed pause freezes the transcript: no retry, compaction-retry, or
 		// queued-message continuation may issue another LLM request. The message
 		// stays staged so resumePaused()'s post-run pass settles it after resume.
-		if (this._pausedResumable) return false;
+		if (this.isPaused) return false;
 
 		const message = this._lastAssistantMessage;
 		this._lastAssistantMessage = undefined;
@@ -2973,10 +2972,9 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(): Promise<void> {
-		// A hard abort supersedes any pending or held pause.
-		this._pauseRequested = false;
-		// Active-run prompt state must survive until settlement; only discard a held pause here.
-		if (this._pausedResumable) this._discardHeldPause();
+		// Preserve active-run prompt options until settlement, but discard a held run completely.
+		if (this.isPaused) this._discardHeldPause();
+		else this._setPauseState("inactive");
 		if (this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
 		}
@@ -2988,20 +2986,27 @@ export class AgentSession {
 		await this.waitForIdle();
 	}
 
+	/** Publish one complete snapshot per transition, including requested directly to held. */
+	private _setPauseState(state: AgentSession["_pauseState"]): void {
+		if (this._pauseState === state) return;
+		this._pauseState = state;
+		this._emit({ type: "pause_state_change", isPauseRequested: this.isPauseRequested, isPaused: this.isPaused });
+	}
+
 	/** Drop a held pause together with the per-run prompt state it kept alive for resume. */
 	private _discardHeldPause(): void {
-		this._pausedResumable = false;
 		this._runSystemPromptOptions = undefined;
+		if (this.isPaused) this._setPauseState("inactive");
 	}
 
 	/** Whether a pause is requested for the active run and it will hold after the current tool calls finish. */
 	get isPauseRequested(): boolean {
-		return this._pauseRequested;
+		return this._pauseState === "requested";
 	}
 
 	/** Whether a run is held at a turn boundary and can be resumed without injecting a new user message. */
 	get isPaused(): boolean {
-		return this._pausedResumable;
+		return this._pauseState === "held";
 	}
 
 	/**
@@ -3012,28 +3017,36 @@ export class AgentSession {
 	 * No-op when no run is active or the run is already held.
 	 */
 	requestPause(): void {
-		if (this._pausedResumable || !this.isStreaming) {
-			return;
-		}
-		this._pauseRequested = !this._pauseRequested;
+		if (this.isPaused || !this.isStreaming) return;
+		this._setPauseState(this.isPauseRequested ? "inactive" : "requested");
+	}
+
+	/** Whether a held pause is settled and free of overlapping runs, compaction, or prompt preflight. */
+	private _canSettlePausedTurn(): boolean {
+		return (
+			this.isPaused &&
+			!this.isStreaming &&
+			!this._isEmittingAgentSettled &&
+			!this.isCompacting &&
+			this._promptPreflightCount === 0
+		);
 	}
 
 	/**
 	 * Continue a run held by requestPause() without injecting a new message.
 	 *
 	 * Queued steering and follow-up messages are still delivered by the continuation.
-	 * No-op when nothing is held or another run is active.
+	 * Returns false without starting a run when nothing is held or the session is busy.
 	 */
-	async resumePaused(): Promise<void> {
-		if (!this._pausedResumable || this.isStreaming) {
-			return;
-		}
-		this._pausedResumable = false;
+	async resumePaused(options?: { onStarted?: () => void }): Promise<boolean> {
+		if (!this._canSettlePausedTurn()) return false;
+		options?.onStarted?.();
+		this._setPauseState("inactive");
 		// Deliver the paused backlog together; once its first message enters the transcript,
 		// restore the configured policy for steering submitted during the resumed run.
 		if (this._steeringMessages.length === 0) {
 			await this._runAgentContinuation();
-			return;
+			return true;
 		}
 		const steeringMode = this.agent.steeringMode;
 		this.agent.steeringMode = "all";
@@ -3045,6 +3058,7 @@ export class AgentSession {
 		});
 		try {
 			await this._runAgentContinuation();
+			return true;
 		} finally {
 			this.agent.steeringMode = steeringMode;
 			unsubscribe();
@@ -3055,17 +3069,17 @@ export class AgentSession {
 	 * Discard a held pause and mark the transcript like a hard abort would:
 	 * an aborted assistant message is appended to the agent state, persisted
 	 * to the session file, and emitted so listeners render "Operation aborted".
-	 * No-op when nothing is held.
+	 * Returns false when nothing is held or the session is still busy.
 	 */
-	abortPausedTurn(): void {
-		if (!this._pausedResumable) {
-			return;
+	abortPausedTurn(): boolean {
+		if (!this._canSettlePausedTurn()) {
+			return false;
 		}
 		this._discardHeldPause();
 
 		const model = this.model;
 		if (!model) {
-			return;
+			return true;
 		}
 		const abortedMessage: AssistantMessage = {
 			role: "assistant",
@@ -3090,6 +3104,7 @@ export class AgentSession {
 		// a stream-interrupted assistant message.
 		this._emit({ type: "message_start", message: abortedMessage });
 		this._emit({ type: "message_end", message: abortedMessage });
+		return true;
 	}
 
 	async waitForIdle(): Promise<void> {
@@ -4632,9 +4647,6 @@ export class AgentSession {
 			);
 		}
 
-		// Navigation moves the leaf, so a held pause no longer has a valid continuation point.
-		this._discardHeldPause();
-
 		const oldLeafId = this.sessionManager.getLeafId();
 		const targetEntry = this.sessionManager.getEntry(targetId);
 		if (!targetEntry) {
@@ -4783,6 +4795,9 @@ export class AgentSession {
 			// Update finalized context from the canonical session projection.
 			this._refreshFinalizedContext();
 			this._restoreToolsFromTranscript();
+
+			// The leaf moved, so a held pause no longer has a valid continuation point.
+			this._discardHeldPause();
 
 			// The selected context is installed; session_tree handlers may now prompt or navigate again.
 			this._branchSummaryAbortController = undefined;

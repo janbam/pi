@@ -199,6 +199,12 @@ Implementation:
 
 Merge note: v0.87.0 removed `shouldStopAfterTurn`, which the pause originally used; it now chains on `finishTurn`.
 
+## RPC pause and in-place tree navigation
+
+Fork-owned `pause`, `resume`, `abort_paused` and `navigate_tree` expose the interactive controls to pi-hub and pi-gui through RPC and `RpcClient`. `AgentSession` publishes `pause_state_change` on transitions and `get_state` reports both flags. Resume acknowledges startup and keeps shutdown pending through settlement. Navigation returns the active leaf and optional editor text or summary. `abort` also interrupts a running branch summary.
+
+Implementation and proof in `packages/coding-agent/`: `src/core/agent-session.ts`, `src/modes/rpc/`, `docs/rpc-commands.md`, `docs/json.md` and `test/rpc-prompt-response-semantics.test.ts`.
+
 ## Fork system prompt
 
 Upstream behavior: the default prompt starts with the pi-harness introduction, includes a pi documentation routing section, and says "Be concise in your responses". An empty `--system-prompt ""` falls back to the default prompt.
