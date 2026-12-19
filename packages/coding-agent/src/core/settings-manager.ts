@@ -869,6 +869,20 @@ export class SettingsManager {
 		this.save();
 	}
 
+	/** Whether compaction may run when the session is smaller than keepRecentTokens. */
+	getCompactSmallSessions(): boolean {
+		return this.settings.compaction?.compactSmallSessions ?? SETTINGS_DEFAULTS.compaction.compactSmallSessions;
+	}
+
+	setCompactSmallSessions(enabled: boolean): void {
+		if (!this.globalSettings.compaction) {
+			this.globalSettings.compaction = {};
+		}
+		this.globalSettings.compaction.compactSmallSessions = enabled;
+		this.markModified("compaction", "compactSmallSessions");
+		this.save();
+	}
+
 	private getCompactionTokenSetting(
 		field: keyof CompactionModelOverride,
 		model?: Pick<Model<string>, "provider" | "id">,
@@ -910,11 +924,13 @@ export class SettingsManager {
 		enabled: boolean;
 		reserveTokens: number;
 		keepRecentTokens: number;
+		compactSmallSessions: boolean;
 	} {
 		return {
 			enabled: this.getCompactionEnabled(),
 			reserveTokens: this.getCompactionReserveTokens(model),
 			keepRecentTokens: this.getCompactionKeepRecentTokens(model),
+			compactSmallSessions: this.getCompactSmallSessions(),
 		};
 	}
 

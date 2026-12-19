@@ -10,6 +10,7 @@ export const SETTINGS_DEFAULTS = {
 		enabled: true,
 		reserveTokens: 16384,
 		keepRecentTokens: 20000,
+		compactSmallSessions: false,
 	},
 	branchSummary: {
 		reserveTokens: 16384,

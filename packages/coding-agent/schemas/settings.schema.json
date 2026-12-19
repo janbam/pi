@@ -129,6 +129,11 @@
           "maximum": 9007199254740991,
           "default": 20000
         },
+        "compactSmallSessions": {
+          "type": "boolean",
+          "description": "Allow compaction when the whole session fits within keepRecentTokens. The newest message stays raw and everything before it is summarized.",
+          "default": false
+        },
         "modelOverrides": {
           "type": "object",
           "patternProperties": {

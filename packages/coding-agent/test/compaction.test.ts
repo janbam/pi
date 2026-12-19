@@ -294,6 +294,7 @@ describe("shouldCompact", () => {
 			enabled: true,
 			reserveTokens: 10000,
 			keepRecentTokens: 20000,
+			compactSmallSessions: false,
 		};
 
 		expect(shouldCompact(95000, 100000, settings)).toBe(true);
@@ -305,6 +306,7 @@ describe("shouldCompact", () => {
 			enabled: false,
 			reserveTokens: 10000,
 			keepRecentTokens: 20000,
+			compactSmallSessions: false,
 		};
 
 		expect(shouldCompact(95000, 100000, settings)).toBe(false);
@@ -553,6 +555,27 @@ describe("prepareCompaction with previous compaction", () => {
 		const preparation = prepareCompaction(pathEntries, DEFAULT_COMPACTION_SETTINGS);
 
 		expect(preparation).toBeUndefined();
+	});
+
+	it("compacts a session that fits within keepRecentTokens when compactSmallSessions is on", () => {
+		const u1 = createMessageEntry(createUserMessage("user msg 1"));
+		const a1 = createMessageEntry(createAssistantMessage("assistant msg 1"));
+		const u2 = createMessageEntry(createUserMessage("user msg 2"));
+		const a2 = createMessageEntry(createAssistantMessage("assistant msg 2"));
+		const pathEntries = [u1, a1, u2, a2];
+
+		// Off: the whole session fits the keep window, so there is nothing to summarize.
+		expect(prepareCompaction(pathEntries, DEFAULT_COMPACTION_SETTINGS)).toBeUndefined();
+
+		// On: only the newest message stays raw, its turn prefix and all earlier turns are summarized.
+		const preparation = prepareCompaction(pathEntries, {
+			...DEFAULT_COMPACTION_SETTINGS,
+			compactSmallSessions: true,
+		});
+		expect(preparation?.firstKeptEntryId).toBe(a2.id);
+		expect(preparation?.isSplitTurn).toBe(true);
+		expect(extractText(preparation!.messagesToSummarize)).toContain("user msg 1");
+		expect(extractText(preparation!.turnPrefixMessages)).toContain("user msg 2");
 	});
 
 	it("should re-summarize previously kept messages when the recent window moves past them", () => {
