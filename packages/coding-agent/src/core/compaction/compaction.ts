@@ -121,12 +121,15 @@ export interface CompactionSettings {
 	enabled: boolean;
 	reserveTokens: number;
 	keepRecentTokens: number;
+	/** When the whole session fits within keepRecentTokens, keep only the newest message raw instead of refusing to compact. */
+	compactSmallSessions: boolean;
 }
 
 export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 	enabled: true,
 	reserveTokens: 16384,
 	keepRecentTokens: 20000,
+	compactSmallSessions: false,
 };
 
 // ============================================================================
@@ -793,6 +796,7 @@ function findProjectedCutPoint(
 	startIndex: number,
 	endIndex: number,
 	keepRecentTokens: number,
+	compactSmallSessions: boolean,
 ): CutPointResult {
 	const cutPoints: number[] = [];
 	for (let i = startIndex; i < endIndex; i++) {
@@ -805,7 +809,9 @@ function findProjectedCutPoint(
 
 	let accumulatedTokens = 0;
 	let exceededBudget = false;
-	let cutIndex = cutPoints[0];
+	// Under budget the default keeps everything, which leaves nothing to summarize.
+	// Small-session compaction instead keeps only the newest cut point raw.
+	let cutIndex = compactSmallSessions ? cutPoints[cutPoints.length - 1] : cutPoints[0];
 	for (let i = endIndex - 1; i >= startIndex; i--) {
 		const messageTokens = entries[i].messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 		if (messageTokens === 0) continue;
@@ -884,7 +890,13 @@ export function prepareCompaction(
 	}
 	const boundaryEnd = projectedEntries.length;
 	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries).tokens;
-	const cutPoint = findProjectedCutPoint(projectedEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
+	const cutPoint = findProjectedCutPoint(
+		projectedEntries,
+		boundaryStart,
+		boundaryEnd,
+		settings.keepRecentTokens,
+		settings.compactSmallSessions,
+	);
 
 	const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;
 	if (!firstKeptEntry?.id) return undefined;

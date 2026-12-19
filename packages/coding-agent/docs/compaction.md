@@ -433,6 +433,7 @@ Configure compaction in `~/.pi/agent/settings.json` or `<project-dir>/.pi/settin
 | `enabled` | `true` | Enable auto-compaction |
 | `reserveTokens` | `16384` | Free context tokens below which auto-compaction starts |
 | `keepRecentTokens` | `20000` | Recent tokens to keep (not summarized) |
+| `compactSmallSessions` | `false` | Compact even when the whole session fits within `keepRecentTokens`, keeping only the newest message raw. Without it, `/compact` fails with "Nothing to compact (session too small)". Toggle in `/settings`. |
 
 Disable auto-compaction with `"enabled": false`. You can still compact manually with `/compact`.
 
