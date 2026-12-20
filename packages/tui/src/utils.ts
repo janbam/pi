@@ -1104,6 +1104,11 @@ function wrapSingleLine(line: string, width: number): string[] {
 			continue;
 		}
 
+		// Reopen styles only when a token reaches the continuation. Long words reopen styles themselves.
+		if (!currentLine && wrapped.length > 0) {
+			currentLine = tracker.getActiveCodes();
+		}
+
 		// Check if adding this token would exceed width
 		const totalNeeded = currentVisibleLength + tokenVisibleLength;
 
@@ -1122,8 +1127,8 @@ function wrapSingleLine(line: string, width: number): string[] {
 			}
 			wrapped.push(lineToWrap);
 			if (isWhitespace) {
-				// Don't start new line with whitespace
-				currentLine = tracker.getActiveCodes();
+				// Leave the continuation empty so trailing whitespace cannot create a style-only row.
+				currentLine = "";
 				currentVisibleLength = 0;
 				continue;
 			}
