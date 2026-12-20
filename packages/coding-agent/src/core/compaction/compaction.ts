@@ -813,7 +813,11 @@ function findProjectedCutPoint(
 	// Small-session compaction instead keeps only the newest cut point raw.
 	let cutIndex = compactSmallSessions ? cutPoints[cutPoints.length - 1] : cutPoints[0];
 	for (let i = endIndex - 1; i >= startIndex; i--) {
-		const messageTokens = entries[i].messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+		// Compaction preserves system state separately from the retained conversation.
+		const messageTokens = entries[i].messages.reduce(
+			(sum, message) => (message.role === "system" ? sum : sum + estimateTokens(message)),
+			0,
+		);
 		if (messageTokens === 0) continue;
 		accumulatedTokens += messageTokens;
 		if (accumulatedTokens >= keepRecentTokens) {
@@ -839,7 +843,6 @@ function findProjectedCutPoint(
 			!omittedSuffixIds.has(entry.sourceEntry.targetId),
 	);
 	const isRecoveryOmissionSuffix =
-		exceededBudget &&
 		!hasExternalReplacement &&
 		suffix.some(
 			(entry) =>
@@ -848,7 +851,19 @@ function findProjectedCutPoint(
 		suffix.every(
 			(entry) => entry.sourceEntry.type !== "compaction" && (!isIntrinsicallyVisible(entry) || isOmitted(entry)),
 		);
-	if (isRecoveryOmissionSuffix) cutIndex++;
+	if (isRecoveryOmissionSuffix) {
+		// A failed request can exceed the budget because of system state. Count it only when recovering the input.
+		for (let i = endIndex - 1; !exceededBudget && i >= startIndex; i--) {
+			const systemTokens = entries[i].messages.reduce(
+				(sum, message) => (message.role === "system" ? sum + estimateTokens(message) : sum),
+				0,
+			);
+			if (systemTokens === 0) continue;
+			accumulatedTokens += systemTokens;
+			exceededBudget = accumulatedTokens >= keepRecentTokens;
+		}
+		if (exceededBudget) cutIndex++;
+	}
 
 	while (cutIndex > startIndex) {
 		const previous = entries[cutIndex - 1];

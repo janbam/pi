@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, Usage } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, Usage, UserMessage } from "@earendil-works/pi-ai/compat";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -23,6 +23,7 @@ import {
 	migrateSessionEntries,
 	parseSessionEntries,
 	type SessionEntry,
+	SessionManager,
 	type SessionMessageEntry,
 	type ThinkingLevelChangeEntry,
 } from "../src/core/session-manager.ts";
@@ -50,7 +51,7 @@ function createMockUsage(input: number, output: number, cacheRead = 0, cacheWrit
 	};
 }
 
-function createUserMessage(text: string): AgentMessage {
+function createUserMessage(text: string): UserMessage {
 	return { role: "user", content: text, timestamp: Date.now() };
 }
 
@@ -536,6 +537,41 @@ describe("prepareCompaction", () => {
 		expect(preparation?.isSplitTurn).toBe(true);
 		expect(preparation?.messagesToSummarize).toEqual([]);
 		expect(preparation?.turnPrefixMessages).toEqual([user.message]);
+	});
+
+	it("compacts a short conversation even when the system prompt exceeds keepRecentTokens", () => {
+		const system = createMessageEntry({
+			role: "system",
+			content: "system prompt ".repeat(100),
+			timestamp: Date.now(),
+		});
+		const user = createMessageEntry(createUserMessage("Short question"));
+		const assistant = createMessageEntry(createAssistantMessage("Short answer", createMockUsage(0, 0)));
+		const settings = { ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 100, compactSmallSessions: true };
+		const preparation = prepareCompaction([system, user, assistant], settings);
+
+		// The prompt contributes to context usage while staying outside the conversation budget.
+		expect(preparation?.firstKeptEntryId).toBe(assistant.id);
+		expect(preparation?.messagesToSummarize).toEqual([]);
+		expect(preparation?.turnPrefixMessages).toEqual([user.message]);
+		expect(preparation?.tokensBefore).toBeGreaterThan(settings.keepRecentTokens);
+	});
+
+	it("still compacts the input after an overflow with a large system prompt", () => {
+		const session = SessionManager.inMemory();
+		session.appendMessage({ role: "system", content: "system prompt ".repeat(100), timestamp: Date.now() });
+		const user = createUserMessage("Short question");
+		session.appendMessage(user);
+		const failed = session.appendMessage({ ...createAssistantMessage(""), stopReason: "error" });
+		session.appendContextEdit(failed, null);
+
+		const preparation = prepareCompaction(session.getBranch(), {
+			...DEFAULT_COMPACTION_SETTINGS,
+			keepRecentTokens: 100,
+		});
+
+		expect(preparation?.firstKeptEntryId).toBe(failed);
+		expect(preparation?.turnPrefixMessages).toEqual([user]);
 	});
 });
 
