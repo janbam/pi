@@ -27,6 +27,7 @@
 ### Fixed
 
 - Fixed `--system-prompt ""` silently falling back to the built-in coding prompt: an explicit empty string now produces an empty base prompt with appends, context files, and skills still applied. `--append-system-prompt ""` likewise disables appended prompts entirely, replacing `APPEND_SYSTEM.md` discovery.
+- Fixed a large system prompt blocking compaction even with `compaction.compactSmallSessions` enabled. The recent-message budget now counts conversation history only.
 
 ## [1.10.0] - 2026-12-11
 
