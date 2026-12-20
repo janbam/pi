@@ -67,6 +67,32 @@ describe("wrapTextWithAnsi", () => {
 			]);
 		});
 
+		// #81
+		it("drops overflowing trailing spaces while preserving color and an optional reset", () => {
+			assert.deepStrictEqual(wrapTextWithAnsi("\x1b[90malpha       ", 8), ["\x1b[90malpha"]);
+			assert.deepStrictEqual(wrapTextWithAnsi("\x1b[90malpha       \x1b[39m", 8), ["\x1b[90malpha\x1b[39m"]);
+		});
+
+		it("keeps an explicit empty logical line after dropping overflowing spaces", () => {
+			assert.deepStrictEqual(wrapTextWithAnsi("\x1b[90malpha       \n\nbeta\x1b[39m", 8), [
+				"\x1b[90malpha",
+				"\x1b[90m",
+				"\x1b[90mbeta\x1b[39m",
+			]);
+		});
+
+		it("carries color onto visible text after dropping overflowing spaces", () => {
+			assert.deepStrictEqual(wrapTextWithAnsi("\x1b[90malpha       beta\x1b[39m", 8), [
+				"\x1b[90malpha",
+				"\x1b[90mbeta\x1b[39m",
+			]);
+			assert.deepStrictEqual(wrapTextWithAnsi("\x1b[90malpha       123456789\x1b[39m", 8), [
+				"\x1b[90malpha",
+				"\x1b[90m12345678",
+				"\x1b[90m9\x1b[39m",
+			]);
+		});
+
 		it("does not exceed width for styled whitespace wider than the line", () => {
 			for (const text of [
 				`\x1b[41m${" ".repeat(20)}\x1b[0m`,

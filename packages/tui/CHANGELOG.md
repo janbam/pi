@@ -6,6 +6,10 @@
 
 - Added `ctrl+escape` key matching via Kitty CSI-u and xterm modifyOtherKeys sequences. Ctrl+Escape has no legacy byte encoding, so it is only reported by terminals with those protocols enabled.
 
+### Fixed
+
+- Fixed an extra blank row when ANSI-styled trailing spaces overflow the terminal width ([#81](https://github.com/janbam/pi-mono/issues/81))
+
 ## [1.10.0] - 2026-12-11
 
 ### Fixed
