@@ -9,6 +9,8 @@
 
 ### Added
 
+- Added `/abort` slash command that hard-aborts the running operation, like the `app.interrupt` keybinding.
+
 - Added `--log-api-requests <file>` to record every outgoing provider API request (URL, method, redacted headers, full request body, response status, duration) as JSONL for debugging. Captures the wire-level payload of all fetch-based providers; Amazon Bedrock (node:http transport) is not covered.
 
 - Added turn pause: Escape while streaming now holds the run at the next turn boundary (current tool calls finish, tool results are persisted, the next LLM request is not sent). While paused, typing a message continues the run with that message injected before the next request, and Escape resumes without injecting anything. Pressing Escape again before the pause lands cancels it; queued steering/follow-up messages are restored to the editor. New keybindings `app.turn.pause` and `app.turn.resume` (both default `escape`).

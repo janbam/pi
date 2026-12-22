@@ -3515,19 +3515,7 @@ export class InteractiveMode {
 		};
 
 		// Hard interrupt keeps the pre-pause escape behavior: kill stream and tools now.
-		this.defaultEditor.onInterrupt = () => {
-			if (this.session.isStreaming) {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			} else if (this.session.isBashRunning) {
-				this.session.abortBash();
-			} else if (this.session.isPaused) {
-				// Discard the hold with a persisted "Operation aborted" marker, like a
-				// regular abort leaves behind. Nothing is running, so no settle event
-				// fires and the border color is restored here.
-				this.session.abortPausedTurn();
-				this.updateEditorBorderColor();
-			}
-		};
+		this.defaultEditor.onInterrupt = () => this.abortCurrentOperation();
 
 		// Register app action handlers
 		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
@@ -3785,6 +3773,11 @@ export class InteractiveMode {
 			if (text === "/quit") {
 				this.editor.setText("");
 				await this.shutdown();
+				return;
+			}
+			if (text === "/abort") {
+				this.editor.setText("");
+				this.abortCurrentOperation();
 				return;
 			}
 
@@ -4778,6 +4771,21 @@ export class InteractiveMode {
 	// =========================================================================
 	// Key handlers
 	// =========================================================================
+
+	/** Hard-aborts whatever is running (stream and tools, bash command, or paused turn). Shared by app.interrupt and /abort. */
+	private abortCurrentOperation(): void {
+		if (this.session.isStreaming) {
+			this.restoreQueuedMessagesToEditor({ abort: true });
+		} else if (this.session.isBashRunning) {
+			this.session.abortBash();
+		} else if (this.session.isPaused) {
+			// Discard the hold with a persisted "Operation aborted" marker, like a
+			// regular abort leaves behind. Nothing is running, so no settle event
+			// fires and the border color is restored here.
+			this.session.abortPausedTurn();
+			this.updateEditorBorderColor();
+		}
+	}
 
 	private handleCtrlC(): void {
 		const now = Date.now();

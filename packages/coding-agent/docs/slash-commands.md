@@ -52,6 +52,7 @@ Review a session before exporting or sharing it. Sessions can contain prompts, t
 | `/hotkeys` | Show active keyboard shortcuts |
 | `/changelog` | Show changelog entries |
 | `/quit` | Quit Pi |
+| `/abort` | Abort the running stream, tools, bash command, or paused turn (same as `app.interrupt`) |
 
 ## Commands added by resources
 
