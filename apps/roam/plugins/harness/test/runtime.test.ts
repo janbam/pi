@@ -509,6 +509,91 @@ describe("a submit", () => {
 		assert.equal(settled.status, "done");
 	});
 
+	it("refuses an input named to a version nobody is shown any more, but starts a new one and writes to a subagent", async () => {
+		const plugin = defineFacet((_host, self) =>
+			self.contribute(HarnessPlugins, [defineExtension({ name: "test.sleeps", tasks: [Sleeper] })]),
+		);
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+			facets: [{ name: "test.plugin", facet: plugin }],
+		});
+		const harness = await world.harness(context);
+		const { durable } = harness;
+		FAUX.setResponses(Array.from({ length: 5 }, () => fauxAssistantMessage("answered")));
+		/** Sends to conversation `to`, and waits for the answer. */
+		const send = async (to: ConversationId, requestId: string) => {
+			const input = { text: requestId, requestId, author: SENDER };
+			const id = await harness.submit(conversationKey(to), input, context);
+			await (await durable.submission(id, context))!.wait(context);
+		};
+		/** How many inputs conversation `on` shows, those it shares with the one it left among them. */
+		const said = async (on: ConversationId) => {
+			const shown = (await durable.conversation(on, context))!;
+			const { items } = await shown.entries({}, 50, undefined, context);
+			return items.filter(({ kind }) => kind === INPUT_ENTRY).length;
+		};
+		const old = (await durable.conversation(ROOT_CONVERSATION_ID, context))!;
+		await send(old.id, "first");
+		const [last] = (await old.entries({}, 1, undefined, context)).items;
+
+		// The new version takes its first input before it is shown, and only that one.
+		const made = await old.fork(last!.id, { ownership: { kind: "ownerless" } }, context);
+		await send(made.id, "second");
+		await refused(send(made.id, "too early"), "forbidden");
+		assert.equal(await said(made.id), 2);
+
+		world.settle({ ...SETTINGS, main: conversationKey(made.id) });
+		await harness.ready(context);
+		await send(made.id, "third");
+		await refused(send(old.id, "too late"), "forbidden");
+		// A send whose answer was lost, asked again: still the one placed then.
+		await send(old.id, "first");
+		assert.equal(await said(old.id), 1);
+		assert.equal(await said(made.id), 3);
+
+		// A conversation a task owns is a subagent's: never main, and written to all the same.
+		const helper = await durable.commit(async (tx) => {
+			const at = { ownership: { kind: "conversation" }, conversationId: made.id } as const;
+			const owner = await tx.createTask(Sleeper, null, at);
+			return (await tx.createConversation({ ownership: { kind: "task", taskId: owner } })).id;
+		}, context);
+		await send(helper, "look");
+		await send(helper, "look again");
+		assert.equal(await said(helper), 2);
+	});
+
+	it("places an input that names no conversation on the one shown when it is written, not when it was sent", async () => {
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+		});
+		const harness = await world.harness(context);
+		const { durable } = harness;
+		FAUX.setResponses([fauxAssistantMessage("answered")]);
+		const other = await durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		// Main moves after the send looked it up: a commit of ours keeps Durable's line, which the send then waits on.
+		const [held, asked, kept] = [1, 2, 3].map(() => Promise.withResolvers<void>());
+		const mentions = async () => {
+			asked!.resolve();
+			return { text: "news", mentions: [] };
+		};
+		await harness.ready(context);
+		const holder = durable.commit(async () => {
+			kept!.resolve();
+			await held!.promise;
+		}, context);
+		await kept!.promise;
+		const sending = harness.submit(undefined, { text: "news", requestId: "news", author: SENDER, mentions }, context);
+		await asked!.promise;
+		await turn();
+		world.settle({ ...SETTINGS, main: conversationKey(other.id) });
+		held!.resolve();
+		await holder;
+		const sent = (await durable.submission(await sending, context))!;
+		assert.equal((await sent.status(context)).conversationId, other.id);
+	});
+
 	it("as its own entry takes none of the kinds the transcript draws itself", async () => {
 		world = await harnessWorld(context, {
 			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),

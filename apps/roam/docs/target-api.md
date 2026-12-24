@@ -2153,7 +2153,8 @@ inputDraft({ kind: "person", person: "p1", name: "Anna" }, "check the build", []
   answers (`answer({ conversation?, entries? })`: among its newest `entries` entries, 1 by default and at most 100,
   oldest first, with whether it works, read in one commit) and a Stop (`stop({ conversation? })`: a person's Stop when a
   run is under way, once the harness is ready, counted, people's queued messages kept for their composers; `{ stopped:
-  false }` and nothing counted when none runs). Every call is refused once the session's work ended. A webhook:
+  false }` and nothing counted when none runs). Every call is refused once the session's work ended, and an input named
+  to a version of the session nobody is shown (sessions.md, "The main conversation"). A webhook:
 
   ```ts
   await runtime.value.host.root(async (root) =>          // ServerRuntime's host: as the server

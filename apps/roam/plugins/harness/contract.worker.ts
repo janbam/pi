@@ -291,6 +291,8 @@ export type OpenHarness = {
 	 * talk since the agent last heard makes, is placed right after the sender block (not with `entry`). While the conversation works, `whenBusy`
 	 * says how the input reaches it (Durable's: `steer`, at its next step; `followUp`, the default, once the run ended).
 	 * One readiness per send; the end of the session's work is checked again at the write.
+	 * A `conversation` that is a version of the session nobody is shown any more (top-level, not the main one, written to
+	 * before) takes no input, checked at the write too.
 	 */
 	submit(
 		conversation: ConversationKey | undefined,

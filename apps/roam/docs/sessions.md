@@ -24,6 +24,12 @@ the session's own hold, never a list and A; loading until it answers: draw the l
 conversation). Never compare a key with the root's
 to ask "is it main"; a "main only" check is the calling conversation's record (`topLevel`, `/v1/worker/harness`).
 
+A move of main leaves a **version nobody is shown**. An input still named to it (a page that hasn't heard of the move,
+an old version open beside the transcript) is refused in the commit that would place it, and the composer keeps the
+words: its run would work out of everyone's sight. So whoever moves main waits until `SessionSettings.main` says so,
+then looks once for a run on the conversation left: none starts there later. Only a version's first input goes through
+before it is main, so a new version can be started before it is shown.
+
 ### The session workspace
 
 `pi.sessions.session` is a leaf workspace with `agent: true`: the things layer puts the party "this

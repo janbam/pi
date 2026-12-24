@@ -9,6 +9,7 @@ export const catalog = {
 	locale: "zh-Hant",
 	messages: {
 		workEnded: "此工作階段的工作已結束：工作階段已封存或移除。",
+		notShown: "未傳送：此工作階段現在顯示的是另一個版本。",
 		agentTools: "Agent 工具",
 		tickSwitchesRead: "查看哪些工具已開啟",
 		tickSwitchesUse: "使用已開啟的工具",
