@@ -8,6 +8,7 @@ export const catalog = {
 	locale: "ja",
 	messages: {
 		workEnded: "このセッションの作業は終了しました。アーカイブまたは削除されています。",
+		notShown: "送信されませんでした。このセッションには現在、別のバージョンが表示されています。",
 		agentTools: "エージェントのツール",
 		tickSwitchesRead: "どのツールがオンかを確認",
 		tickSwitchesUse: "オンのツールを使用",

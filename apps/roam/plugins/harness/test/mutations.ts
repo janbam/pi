@@ -558,8 +558,22 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a send is refused at its write once the work ended during its lookup",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\trefuseEnded();\n\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
-		replace: "\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
+		find: "\t\t\t\trefuseEnded();\n\t\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
+		replace: "\t\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
+		tests: RUNTIME,
+	},
+	{
+		rule: "an input named to a version nobody is shown is refused at its write",
+		file: `${H}/runtime.ts`,
+		find: "\t\t\t\t\tawait refuseUnshown(settings.value, tx, target.id, requestId);\n",
+		replace: "",
+		tests: RUNTIME,
+	},
+	{
+		rule: "an input that names no conversation follows main when it moves before the write",
+		file: `${H}/runtime.ts`,
+		find: "if (conversation === undefined && mainMoved(settings.value, key)) return undefined;",
+		replace: "if (conversation === undefined) return target.admit(tx, { ...draft, requestId, whenBusy });",
 		tests: RUNTIME,
 	},
 	{
@@ -1170,17 +1184,17 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: a submit places the input as a pi.harness.input entry with its author",
 		file: `${H}/runtime.ts`,
-		find: "target.submit({ ...draft, requestId",
-		replace: 'target.submit({ type: "input", content: draft.content, requestId',
+		find: "target.admit(tx, { ...draft, requestId",
+		replace: 'target.admit(tx, { type: "input", content: draft.content, requestId',
 		tests: SENDERS,
 		fails: "placed as pi.harness.input with its author, the block first",
 	},
 	{
 		rule: "ERNDL-1496: a send's mentions are expanded after the one readiness, never before the holding",
 		file: `${H}/runtime.ts`,
-		find: "await ready(context);\n\t\t\trefuseEnded();\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
+		find: "await ready(context);\n\t\t\trefuseEnded();\n\t\t\t// Whose choices are applied now: main may move while the mentions are read.\n\t\t\tconst now = settings.value;\n\t\t\tlet readyOn = now?.known === true ? now.main : undefined;\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
 		replace:
-			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context);\n\t\t\trefuseEnded();",
+			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context);\n\t\t\trefuseEnded();\n\t\t\t// Whose choices are applied now: main may move while the mentions are read.\n\t\t\tconst now = settings.value;\n\t\t\tlet readyOn = now?.known === true ? now.main : undefined;",
 		tests: RUNTIME,
 		fails: "not before the holding came",
 	},

@@ -39,6 +39,7 @@ import { type Quote, type ToolCardEntry, ToolCards, type TranscriptProps, useSes
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { type Detail, DetailLevel } from "./detail.ts";
+import { useAsked } from "./entry-reveal.ts";
 import { type HandedShown, useHandedSends } from "./handed-sends.tsx";
 import { WaitingLines } from "./in-place.ts";
 import { useKnownMentions } from "./known-mentions.ts";
@@ -153,14 +154,18 @@ function HeldConversation(props: HeldProps) {
 	const { overlap } = useAction(props.feed);
 	const state = useSyncExternalStore(model.subscribe, () => model.state());
 	const {
-		revealEntry,
 		revealPlacement: placement = "main",
 		session,
 		conversation,
 		parts: { visits },
 	} = props;
 	const screen = useScreenId();
-	const visitKey = revealEntry === undefined ? undefined : `${screen}/${session}/${conversation}/${revealEntry}`;
+	// A message asked for on this page goes before the address's (`useRevealEntry`).
+	const address = props.revealEntry === undefined ? undefined : `${screen}/${props.revealEntry}`;
+	const { ask, landed, drop } = useAsked({ session, conversation, address, takes: placement === "main" });
+	const revealEntry = ask?.entry ?? props.revealEntry;
+	const visitKey =
+		revealEntry === undefined ? undefined : `${ask?.visit ?? screen}/${session}/${conversation}/${revealEntry}`;
 	const [attempt, retry] = useState(0);
 	const request = useMemo<MessageRequest | undefined>(() => {
 		if (visitKey === undefined || revealEntry === undefined) return undefined;
@@ -175,9 +180,10 @@ function HeldConversation(props: HeldProps) {
 			},
 			placed: () => {
 				visits.set(visitKey, { placement, kind: "placed" });
+				landed();
 			},
 		};
-	}, [revealEntry, visitKey, visits, placement, attempt]);
+	}, [revealEntry, visitKey, visits, placement, attempt, landed]);
 	// Back to a pending visit still owes a jump. Switching the conversation between main and side takes the same
 	// visit to a different scroller, so the old scroller's placement does not count there.
 	useLayoutEffect(() => {
@@ -205,10 +211,12 @@ function HeldConversation(props: HeldProps) {
 		void run((ctx) => model.reveal(request.entry, withAbortSignal(abort.signal, ctx))).then((result) => {
 			if (abort.signal.aborted) return;
 			if (result.kind === "failed") reportError("transcript: revealed entry", result.error);
+			// Nobody followed a link here: a message that can't be had leaves the transcript as it is.
+			if (ask !== undefined && (result.kind === "failed" || !result.value)) return drop();
 			setReveal({ model, request, kind: result.kind === "done" ? (result.value ? "found" : "missing") : "failed" });
 		});
 		return () => abort.abort();
-	}, [model, request, state, answer]);
+	}, [model, request, state, answer, ask, drop]);
 	// Send's `withdraw`: the reference's own method, one function while Send stays.
 	const taker = props.feed.can.send?.withdraw;
 	const withdraw = useMemo(() => taker && ((item: number, ctx: Context) => taker({ item }, ctx)), [taker]);

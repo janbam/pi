@@ -15,7 +15,8 @@ their own entries and tool cards.
   a person's own, in their settings under Transcript.
 - **Page parts** other plugins place and may swap (`/v1/web/transcript`): `Transcript` (the rows), `SessionComposer`
   (the composer wired to a conversation; its footer row `ComposerFooterView`: the pickers, where it works, the figures),
-  `AnswerFoot` (the row under a finished answer: Copy, Quote, its time), `Composer` (the field alone),
+  `AnswerFoot` (the row under a finished answer: Copy, Quote, its time), `MessageActions` (what one may do with a
+  sent message, nothing until a plugin adds it), `Composer` (the field alone),
   `TranscriptColumn`, `TranscriptDock`, `AttachDrop`, `SenderLine`, `WorkingMark`; the extension points `toolCard`,
   `entryRenderer`, `composerPart` (`ComposerParts`: buttons, completions, attachments) and `SessionParts` (a session
   frame's header items and side entries).

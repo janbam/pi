@@ -13,7 +13,7 @@ import { type Context, checkValue, forbidden, type JsonValue, type SessionId } f
 import type { ChatDigest, PlacedMention } from "@earendil-works/pi-roam/v1/harness";
 import { PartyMention, type PartySubject } from "@earendil-works/pi-roam/v1/mentions";
 import { type Conversation, defineDoc } from "@earendil-works/pi-roam/v1/worker";
-import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { type OpenHarness, refuseUnshown, type SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type ChatData, ChatEntry, type ChatMention } from "./contract.ts";
 import { sessionsPlugin } from "./plugin.ts";
 
@@ -68,13 +68,15 @@ export function chatMentions(mentions: readonly PlacedMention[]): ChatMention[] 
 
 /**
  * Writes `data` as a chat message in `conversation` (a display-only `ChatEntry`) and keeps it for the agent's next
- * digest, in one commit; a retry of `requestId` writes nothing again.
+ * digest, in one commit; a retry of `requestId` writes nothing again. Refused, as an input is, on a version of the
+ * session `settings` don't show any more: the people it is for don't see it there.
  */
 export async function writeChat(
 	open: OpenHarness,
 	conversation: Conversation,
 	data: ChatData,
 	requestId: string,
+	settings: { readonly value: SessionSettings | undefined | null },
 	context: Context,
 ): Promise<void> {
 	// Even a display-only write can resume Durable's scheduler.
@@ -82,6 +84,7 @@ export async function writeChat(
 	if (open.closing) throw forbidden("sessions: this session's work ended");
 	await conversation.commit(async (tx) => {
 		if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined) return;
+		await refuseUnshown(settings.value, tx, conversation.id, requestId);
 		await conversation.admit(tx, { type: "write", requestId, entry: { kind: ChatEntry.kind, data } });
 		const doc = await tx.doc(ChatDoc, conversation.id);
 		doc.items.push({ seq: doc.next, name: data.author.name, said: data.said });

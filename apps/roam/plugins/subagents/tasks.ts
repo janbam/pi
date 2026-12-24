@@ -37,11 +37,12 @@ import {
 	type TaskRuntime,
 	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
-import type {
-	KnownSettings,
-	OpenHarness,
-	SessionObjects,
-	SessionSettings,
+import {
+	type KnownSettings,
+	mainMoved,
+	type OpenHarness,
+	type SessionObjects,
+	type SessionSettings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { StopsDoc } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type Outcome, outcomeOf, reportAuthor } from "./outcome.ts";
@@ -196,17 +197,11 @@ export function carrier(sources: SubagentSources) {
 							: done(outcome);
 					}, context);
 				const quiet = (await runtime.readSignal(Quiet, QUIET, context)) !== undefined;
-				const back = await sender(sources, task.input, context);
-				const conversation = (await runtime.conversation(back.id, context))!;
-				// Decided and reported in the commit that ends the carrier: a replay reports nothing twice.
-				return runtime.commit(async (tx) => {
+				return endReported(sources, runtime, task.input, context, async (tx) => {
 					// The main agent's stop silences only what its abort ended: an answer that won the race is reported.
 					const stopped = settled.status === "unanswered" && settled.reason === "aborted";
-					const outcome = quiet && stopped ? undefined : await news(tx, to, senderKey(task.input), settled);
-					if (outcome !== undefined)
-						await conversation.admit(tx, delivered(report(to, task.input.name, outcome), back, runtime.now()));
-					return done(null);
-				}, context);
+					return quiet && stopped ? undefined : news(tx, to, senderKey(task.input), settled);
+				});
 			},
 			ask: async (task, runtime, context) => {
 				const { to, author } = task.input;
@@ -244,6 +239,37 @@ async function sender(
 	const settings = await known(sources, context);
 	if (input.from === undefined) return { id: conversationId(settings.main), archived: false };
 	return { id: input.from, archived: settings.conversations.get(conversationKey(input.from))?.archived === true };
+}
+
+/**
+ * Ends a carrier with what `outcome` finds to report (`undefined`: nothing) to whoever sent its message, decided and
+ * reported in the commit that ends it: a replay reports nothing twice. The main agent's goes to the version shown as it
+ * is written: main moved since it was looked up, it is looked up again, here and not in a next invocation, as Durable
+ * faults a task that comes back to the checkpoint it had.
+ */
+async function endReported(
+	sources: SubagentSources,
+	runtime: CarrierRuntime,
+	input: CarrierInput,
+	context: PhaseContext,
+	outcome: (tx: Tx) => Promise<Outcome | undefined>,
+): Promise<void> {
+	for (;;) {
+		const back = await sender(sources, input, context);
+		// The model chosen for the session is applied to a version shown just now, before a report starts a run on it.
+		if (input.from === undefined) await sources.harness.value!.ready(context);
+		const conversation = (await runtime.conversation(back.id, context))!;
+		let moved = false;
+		await runtime.commit(async (tx) => {
+			moved = input.from === undefined && mainMoved(sources.settings.value, conversationKey(back.id));
+			if (moved) return undefined;
+			const found = await outcome(tx);
+			if (found !== undefined)
+				await conversation.admit(tx, delivered(report(input.to, input.name, found), back, runtime.now()));
+			return done(null);
+		}, context);
+		if (!moved) return;
+	}
 }
 
 /**
@@ -308,12 +334,7 @@ async function endUnsent(
 			() => (waits.archive ? { status: "running", checkpoint: { phase: "archive", outcome } } : done(outcome)),
 			context,
 		);
-	const back = await sender(sources, input, context);
-	const conversation = (await runtime.conversation(back.id, context))!;
-	return runtime.commit(async (tx) => {
-		await conversation.admit(tx, delivered(report(input.to, input.name, outcome), back, runtime.now()));
-		return done(null);
-	}, context);
+	return endReported(sources, runtime, input, context, async () => outcome);
 }
 
 /**

@@ -104,6 +104,11 @@ export class ConversationModel {
 		return this.#state;
 	}
 
+	/** Whether the conversation is a subagent's (a task owns it), once `state` is ready; else a version of the session. */
+	subagent(): boolean {
+		return this.#view?.conversation.owner !== undefined;
+	}
+
 	/** Where loading earlier entries stands. */
 	earlier(): Earlier {
 		return this.#earlier;

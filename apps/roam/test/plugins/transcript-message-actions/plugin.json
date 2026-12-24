@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "roam-test-transcript-message-actions",
+	"version": "0.0.0",
+	"title": "Message actions",
+	"description": "A test plugin of Pi Roam's suite: an action of its own at each sent message."
+}

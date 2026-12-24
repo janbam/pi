@@ -8,6 +8,7 @@ export const catalog = {
 	locale: "fr",
 	messages: {
 		workEnded: "Le travail de cette session est terminé : elle a été archivée ou supprimée.",
+		notShown: "Non envoyé : cette session affiche maintenant une autre version.",
 		agentTools: "Outils des agents",
 		tickSwitchesRead: "Voir quels outils sont activés",
 		tickSwitchesUse: "Utiliser les outils activés",

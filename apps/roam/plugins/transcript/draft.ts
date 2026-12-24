@@ -13,6 +13,7 @@
 
 import { checkValue, type Host, type PersonId, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import { type SlotHandle, slotOf, useHost } from "@earendil-works/pi-roam/v1/web";
 import { isUpload, Message } from "./chips.tsx";
 import { transcriptWeb } from "./web-plugin.ts";
@@ -69,9 +70,13 @@ export type DraftStore = {
 /** Why the composer showing a draft is asked for the focus: a message taken back into it, or the focus given back. */
 export type FocusAsked = "taken-back" | "returned";
 
-/** The draft key of `session`'s `conversation` in `SessionComposer`: where a queued message taken back goes. */
-export function conversationDraft(session: SessionId, conversation: ConversationKey): string {
-	return `${session}/${conversation}`;
+/**
+ * The draft key of `session`'s own composer in `SessionComposer`, or of its subagent `subagent`'s: where a refused send
+ * and a queued message taken back go. The session's is one for all its versions, whichever is shown: what a person
+ * writes stays in front of them when the version changes under it, also a message refused because it did.
+ */
+export function conversationDraft(session: SessionId, subagent?: ConversationKey): string {
+	return `${session}/${subagent ?? ROOT_MAIN}`;
 }
 
 /**

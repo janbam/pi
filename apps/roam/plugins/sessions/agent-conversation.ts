@@ -28,7 +28,7 @@ import {
 } from "@earendil-works/pi-roam/v1/harness";
 import { MENTIONS_MAX, type MentionPart } from "@earendil-works/pi-roam/v1/mentions";
 import { admitBySessionAccess, type Conversation, type ConversationView } from "@earendil-works/pi-roam/v1/worker";
-import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { chatDigest, chatMentions, markHeard, mentionsOwnAgent, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
@@ -78,6 +78,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 		AgentConversation,
 		({ session, conversation }, principal, _admitted, self) => {
 			const harness = self.registry(SessionHarness);
+			const settings = self.registry(SessionSettings);
 			const id = conversationId(conversation);
 			// The harness may still be opening when a call comes (a worker just started): the call waits for it as long as
 			// its caller's context lets it, and for the conversation, which a key of no conversation of the session
@@ -136,7 +137,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 							mentions: chatMentions(mentions),
 							sentAt: epochNow(),
 						};
-						await writeChat(harness, opened, data, request, ctx);
+						await writeChat(harness, opened, data, request, settings, ctx);
 						return null;
 					}
 					// A text starting with `/` may be rewritten at send (a prompt template), so it is expanded too.

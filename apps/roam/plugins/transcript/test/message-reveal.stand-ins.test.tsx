@@ -10,7 +10,8 @@ import { navigate } from "@earendil-works/pi-roam/v1/web";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-roam/v1/worker";
 import { fireEvent, waitFor } from "@testing-library/dom";
-import { Transcript } from "../contract.web.ts";
+import { useLayoutEffect } from "react";
+import { Transcript, useRevealEntry } from "../contract.web.ts";
 import { DetailLevel } from "../detail.ts";
 import { transcriptWorld } from "./transcript-stand-ins.tsx";
 
@@ -374,6 +375,200 @@ it("retries a transient read and shows unavailable for a committed entry with no
 		w.showMessage(w.invisible);
 		await w.page.screen.findByText("This message is unavailable.");
 		assert.ok(w.page.screen.queryByRole("button", { name: "Retry" }) === null);
+	} finally {
+		await w.close(context);
+	}
+});
+
+/** A control of the page that asks for a message: its component, and what it answers once drawn. */
+function asker() {
+	let reveal: ReturnType<typeof useRevealEntry> | undefined;
+	function Asker() {
+		const answer = useRevealEntry();
+		useLayoutEffect(() => {
+			reveal = answer;
+		}, [answer]);
+		return null;
+	}
+	const drawn = () =>
+		waitFor(() => {
+			assert.ok(reveal);
+			return reveal;
+		});
+	return { Asker, drawn };
+}
+
+/** The transcript's last answer, as the reader sees it: the one of a transcript at its end. */
+const atItsEnd = () =>
+	waitFor(() =>
+		assert.equal([...document.querySelectorAll("[data-transcript-markdown]")].at(-1)?.textContent, "The live tail."),
+	);
+
+it("brings a message asked for on the page into view and marks it for a moment, each time, the address untouched", async () => {
+	const w = await fixture();
+	const { Asker, drawn } = asker();
+	try {
+		w.page.render(
+			<>
+				<Asker />
+				<Transcript session={SESSION} conversation={ROOT_CONVERSATION} />
+			</>,
+		);
+		const ask = await drawn();
+		await atItsEnd();
+		const element = await scroller();
+		const top = laidOut(element);
+		const address = location.href;
+		const steps = history.length;
+		for (const round of ["first", "again"]) {
+			ask(SESSION, ROOT_CONVERSATION, w.first);
+			await waitFor(() => {
+				assert.ok(element.querySelector(`[data-reveal-entry="${w.first}"]`));
+				assert.equal(element.scrollTop, revealedAt(element, top, w.first), round);
+			});
+			// The reader goes to the end in between.
+			fireEvent.wheel(element, { deltaY: 120 });
+			element.scrollTop = element.scrollHeight - element.clientHeight;
+			fireEvent.scroll(element);
+			assert.notEqual(element.scrollTop, revealedAt(element, top, w.first));
+		}
+		assert.equal(location.href, address);
+		assert.equal(history.length, steps, "no step for Back to undo");
+		// The last one stays asked for, and yet its mark goes: nothing on the page names the message.
+		ask(SESSION, ROOT_CONVERSATION, w.first);
+		await waitFor(() => assert.ok(element.querySelector("[data-reveal-entry]")));
+		await waitFor(() => assert.ok(element.querySelector("[data-reveal-entry]") === null));
+	} finally {
+		await w.close(context);
+	}
+});
+
+it("opens a transcript at a message asked for before it showed, once, and as ever for one that can't be had", async () => {
+	const w = await fixture();
+	const { Asker, drawn } = asker();
+	const shown = (transcript: boolean) =>
+		w.page.render(
+			<>
+				<Asker />
+				{transcript ? <Transcript session={SESSION} conversation={ROOT_CONVERSATION} /> : null}
+			</>,
+		);
+	const revealed = () => document.querySelector(`[data-reveal-entry="${w.first}"]`) !== null;
+	try {
+		shown(false);
+		const ask = await drawn();
+		ask(SESSION, ROOT_CONVERSATION, w.first);
+		shown(true);
+		await waitFor(() => assert.ok(revealed()));
+		shown(false);
+		await waitFor(() => assert.ok(document.querySelector("[data-transcript-scroller]") === null));
+		shown(true);
+		await atItsEnd();
+		assert.ok(!revealed(), "taken once: the next one opens at its end");
+		// An entry of no conversation here.
+		const nowhere = (w.tail + 1_000) as EntryId;
+		ask(SESSION, ROOT_CONVERSATION, nowhere);
+		await waitFor(() => assert.ok(w.replies.some(({ minEntry }) => minEntry === nowhere)));
+		await waitFor(() => assert.ok(!w.page.screen.queryByText("Finding message…")));
+		assert.ok(w.page.screen.queryByText("This message is unavailable.") === null);
+		await atItsEnd();
+	} finally {
+		await w.close(context);
+	}
+});
+
+it("lets go of a message asked for once the reader goes elsewhere, also when they come back", async () => {
+	// The message asked for never arrives, so its ask can't end by having been in view for a moment.
+	const pending = Promise.withResolvers<void>();
+	let target: EntryId | undefined;
+	const w = await fixture(async (query) => {
+		if (query.maxEntry === target || query.minEntry === target) await pending.promise;
+	});
+	const { Asker, drawn } = asker();
+	const OTHER = ids.conversation("2");
+	/** Shows `conversation` at the address's message, and waits until React did: two renders at once make one. */
+	const shown = async (revealEntry: EntryId | undefined, conversation = ROOT_CONVERSATION) => {
+		const at = `${conversation}/${revealEntry}`;
+		w.page.render(
+			<div data-shown={at}>
+				<Asker />
+				<Transcript session={SESSION} conversation={conversation} revealEntry={revealEntry} />
+				{/* Held all along, so the transcript above goes from one conversation to the other without a loading frame,
+				    which would take it and what it remembers away. */}
+				<Transcript session={SESSION} conversation={OTHER} revealPlacement="side" />
+			</div>,
+		);
+		await waitFor(() => assert.ok(document.querySelector(`[data-shown="${at}"]`) !== null));
+	};
+	const marked = (entry: EntryId) => document.querySelector(`[data-reveal-entry="${entry}"]`) !== null;
+	const finding = () => w.page.screen.queryByText("Finding message…") !== null;
+	const reads = () => w.requests.filter((query) => query.maxEntry === target || query.minEntry === target).length;
+	/** Asks for the message that never arrives; answers how often it was read for by then. */
+	const asked = async (ask: ReturnType<typeof useRevealEntry>) => {
+		const before = reads();
+		ask(SESSION, ROOT_CONVERSATION, target!);
+		await waitFor(() => assert.ok(reads() > before));
+		return reads();
+	};
+	try {
+		target = w.middle;
+		await shown(w.tail);
+		const ask = await drawn();
+		await waitFor(() => assert.ok(marked(w.tail)));
+		// Taken beside the address's message, whose address then goes: the ask stays.
+		let read = await asked(ask);
+		await shown(undefined);
+		assert.ok(!marked(w.tail));
+		assert.equal(reads(), read, "still the one ask");
+		// That same address again is the reader's next step.
+		await shown(w.tail);
+		await waitFor(() => assert.ok(marked(w.tail)));
+		await shown(undefined);
+		await waitFor(() => assert.ok(!marked(w.tail)));
+		await atItsEnd();
+		assert.ok(!finding());
+		assert.equal(reads(), read, "nobody looks for the message any more");
+
+		read = await asked(ask);
+		await shown(undefined, OTHER);
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-transcript-missing]").length, 2));
+		await shown(undefined);
+		await atItsEnd();
+		assert.ok(!finding());
+		assert.equal(reads(), read, "coming back opens the conversation as ever");
+	} finally {
+		pending.resolve();
+		await w.close(context);
+	}
+});
+
+it("takes back an ask still waiting, and no other", async () => {
+	const w = await fixture();
+	const { Asker, drawn } = asker();
+	const shown = (transcript: boolean) =>
+		w.page.render(
+			<>
+				<Asker />
+				{transcript ? <Transcript session={SESSION} conversation={ROOT_CONVERSATION} /> : null}
+			</>,
+		);
+	const marked = (entry: EntryId) => document.querySelector(`[data-reveal-entry="${entry}"]`) !== null;
+	try {
+		shown(false);
+		const ask = await drawn();
+		const refused = ask(SESSION, ROOT_CONVERSATION, w.first);
+		ask(SESSION, ROOT_CONVERSATION, w.second);
+		refused();
+		shown(true);
+		await waitFor(() => assert.ok(marked(w.second), "the newer one still stands"));
+		shown(false);
+		await waitFor(() => assert.ok(document.querySelector("[data-transcript-scroller]") === null));
+
+		ask(SESSION, ROOT_CONVERSATION, w.first)();
+		shown(true);
+		await scroller();
+		await atItsEnd();
+		assert.ok(!marked(w.first), "nothing waits for the reader who comes later");
 	} finally {
 		await w.close(context);
 	}

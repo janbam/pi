@@ -44,6 +44,8 @@ import { transcriptWeb } from "./web-plugin.ts";
 
 // What the session's composer holds first, held ahead by a screen or a press before it mounts.
 export { preHoldSessionComposer } from "./composer-ahead.ts";
+// A message brought into view in its conversation's transcript, where no address names it.
+export { useRevealEntry } from "./entry-reveal.ts";
 // A session marked read up to the newest answer a view shows (the reader's `ReadAt`; the mark only rises).
 export { useMarkRead } from "./mark-read.ts";
 // The same optimistic model pick wherever a view can change a conversation's model.
@@ -175,6 +177,24 @@ export type AnswerFootProps = {
  * (`<BuiltIn {...props} quoteButton={null} />`).
  */
 export const AnswerFoot = transcriptWeb.component<AnswerFootProps>("answer-foot");
+
+/**
+ * What a sent message's actions get: the committed message (its author by `inputAuthor`), and the session and
+ * conversation of the transcript that shows it. A forked conversation also shows the messages it inherited, so
+ * `entry.conversationId` may be another one.
+ */
+export type MessageActionsProps = {
+	readonly session: SessionId;
+	readonly conversation: ConversationKey;
+	readonly entry: EntryRecord;
+};
+
+/**
+ * What one may do with a sent message, in every transcript, whoever sent it (the built-in draws nothing; a queued
+ * message has actions of its own). Drawn as a child of Elanor's `Message.Root`: a `Message.Actions` stands beside the
+ * bubble, a `Message.Footer` in the row under it.
+ */
+export const MessageActions = transcriptWeb.component<MessageActionsProps>("message-actions");
 
 /**
  * What the composer is placed with. Layout for the placing view: the composer fills its place, its field's frame on

@@ -225,8 +225,9 @@ function Wired(
 	const reader = useMe();
 	const person = reader?.kind === "person" ? reader.person : undefined;
 	// The reader's own queued messages a Stop withdrew come back into this draft.
-	const draft = conversationDraft(session, conversation);
-	useTakenBack(session, conversation, sender, person, draft);
+	const draft = conversationDraft(session, name === undefined ? undefined : conversation);
+	// Not before the choice says whose draft it is: a subagent's messages never land in the session's.
+	useTakenBack(session, conversation, sender, known === undefined ? undefined : person, draft);
 	// Chat mode, the reader's own: in the main conversation only (a subagent's has a name), where people talk.
 	const mode = useChatMode(session, person);
 	const main = known !== undefined && known.name === null;

@@ -301,7 +301,10 @@ export const AgentKind = sessionsPlugin.thing("agent", {
 		moveLocation: method(obj({ conversation: opt(ConversationKey), location: LocationInputOrNull }), LocationOrNull),
 		/** Chooses a conversation's compaction (`null`: cleared, back to the run settings). */
 		setCompaction: method(obj({ conversation: ConversationKey, compaction: CompactionOrNull })),
-		/** Makes `conversation` the session's main conversation. */
+		/**
+		 * Makes `conversation` the session's main conversation, on the model, the location and the compaction chosen for
+		 * the one it takes the place of.
+		 */
 		setMain: method(obj({ conversation: ConversationKey }), nul()),
 		/** Registers a subagent spawned on the worker with its first choices (agents only). */
 		addAgent: method(AddAgentInput, nul()),

@@ -498,6 +498,22 @@ describe("chat mode", () => {
 		);
 	});
 
+	it("a send to the people is refused on a version of the session nobody is shown any more", async () => {
+		const ann = await s.n.person("Ann");
+		const chat = (said: string) =>
+			feeding(ann, (feed, ctx) =>
+				feed.submit({ parts: [said], whenBusy: "steer", to: "people", requestId: said }, ctx),
+			);
+		await chat("lunch?");
+		const harness = await w.harness(context);
+		const other = await harness.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		w.settle({ ...SETTINGS, main: conversationKey(other.id) });
+		await refused(chat("anyone?"), "forbidden");
+		// Its answer lost, asked again: said then, and no news now.
+		await chat("lunch?");
+		assert.equal((await entries()).length, 1);
+	});
+
 	it("the next send to the agent carries the chat since it last heard, after its sender block; the next one none", async () => {
 		const ann = await s.n.person("Ann");
 		const ben = await s.n.person("Ben");

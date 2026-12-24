@@ -109,10 +109,10 @@ function CancelButton(props: {
 	readonly person: PersonId;
 }) {
 	const { t } = useMessages(messages);
-	const { session, conversation } = useTranscript();
+	const { session, conversation, model } = useTranscript();
 	const { task, stop, person } = props;
 	const action = useAction(stop);
-	const draft = useDraftStore(person, conversationDraft(session, conversation));
+	const draft = useDraftStore(person, conversationDraft(session, model.subagent() ? conversation : undefined));
 	const button = useRef<HTMLButtonElement>(null);
 	const press = async () => {
 		// Never disabled while out: a focused button disabled loses the focus. A second press is `busy`, dropped.

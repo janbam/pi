@@ -109,8 +109,8 @@ function OwnQueued(props: {
 }) {
 	const { t } = useMessages(messages);
 	const action = useAction();
-	const { session, conversation } = useTranscript();
-	const draft = useDraftStore(props.person, conversationDraft(session, conversation));
+	const { session, conversation, model } = useTranscript();
+	const draft = useDraftStore(props.person, conversationDraft(session, model.subagent() ? conversation : undefined));
 	const { message, item, withdraw } = props;
 	const takeBack = async () => {
 		const result = await action.run((ctx) => withdraw(item, ctx));

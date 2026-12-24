@@ -206,7 +206,11 @@ export const AgentStore = sessionsPlugin.local("store", {
 				person: opt(PersonId),
 			}),
 		),
-		/** Sets the session's main conversation (a switch of the session's tree). */
+		/**
+		 * Sets the session's main conversation (a switch of the session's tree). The model, the location and the compaction
+		 * chosen for the one it leaves go along, in the same write: they are the person's choice for the session, not a
+		 * version's.
+		 */
 		setMain: method(obj({ agentThing: AgentThingId, conversation: ConversationKey })),
 		/**
 		 * Registers a subagent spawned on the worker: its row of choices with its name (refused when the name is taken in
@@ -473,12 +477,23 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			setMain: ({ agentThing, conversation }, ctx) =>
 				onRow(
 					agentThing,
-					async (tx) => {
+					async (tx, row) => {
 						// Main is a top-level conversation: a subagent (task-owned, reporting to main) never is.
 						if ((await tx.get(settings, { agentThing, conversation }))?.name)
 							throw invalid("args", `sessions: conversation ${conversation} is a subagent: it can't be main`, {
 								message: messages.message("subagentNotMain"),
 							});
+						// What it had chosen when it was main before may be given up since, so it is replaced whole. Written
+						// apart from the move, a choice made in between would be lost, or a run start on the old one.
+						if (conversation !== row.main) {
+							const left = await tx.get(settings, { agentThing, conversation: row.main });
+							const session = row.model === null ? UNSET : ({ kind: "set", value: row.model } as const);
+							await choose(tx, { ...row, main: conversation }, conversation, {
+								model: left?.model.kind === "set" ? left.model : session,
+								location: left?.location ?? UNSET,
+								compaction: left?.compaction ?? UNSET,
+							});
+						}
 						// Its row from now on, as a report then updates it (the first time it is named main).
 						if ((await tx.get(conversations, { agentThing, conversation })) === undefined)
 							tx.put(conversations, unreported(agentThing, conversation, MAIN_NAME, 0));

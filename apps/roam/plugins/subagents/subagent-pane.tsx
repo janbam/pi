@@ -35,6 +35,9 @@ export const subagentRoute: RouteShape<ConversationKey> = {
 /** A hold reading no member: the feed's Send alone. */
 const NO_READ = [] as const;
 
+/** What the tab reads of its conversation's choice: the subagent's name (an archived one's too). */
+const NAME_READ = ["name"] as const;
+
 /**
  * The tab: subagent `route.value`'s transcript over its composer (see the file's head). The composer, Quote and the
  * model pick only for a reader with Send: a swapped composer gates nothing itself, as in the session's views.
@@ -43,7 +46,11 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 	const conversation = route.value;
 	// The same reference the transcript and the composer hold (`useHeld`), reading nothing: Send gives the composer.
 	const feed = useHeld(AgentConversation, { session, conversation }, NO_READ);
-	const writes = feed.kind === "ready" && feed.held.can.send !== undefined;
+	// An exact link to a version of the session that isn't shown opens here too: a conversation without a name, only to
+	// read. Nothing sent to it would be taken, and its composer would share the shown version's draft.
+	const choice = useHeld(ConversationChoice, { session, conversation }, NAME_READ);
+	const subagent = choice.kind === "ready" && choice.held.data.name !== null;
+	const writes = subagent && feed.kind === "ready" && feed.held.can.send !== undefined;
 	const composer = useRef<SessionComposerHandle>(null);
 	const quote = useCallback((quoted: Quote) => composer.current?.quote(quoted), []);
 	const pickModel = useCallback(() => composer.current?.pickModel(), []);
@@ -81,9 +88,6 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 		</AttachDrop>
 	);
 }
-
-/** What the tab's name reads of its conversation's choice: the subagent's name (an archived one's too). */
-const NAME_READ = ["name"] as const;
 
 /**
  * The tab's name: the subagent's, from its conversation's choice alone, so another conversation's activity renders it

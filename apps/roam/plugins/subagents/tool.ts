@@ -60,6 +60,7 @@ import {
 	answered,
 	defineTool,
 	type KnownSettings,
+	mainMoved,
 	mainOnlyTool,
 	type OpenHarness,
 	type SessionObjects,
@@ -550,8 +551,15 @@ async function send(call: Call, { to, message, wait }: Static<typeof SendArgs>) 
 		return { value: await waitFor(call, carried, false), conversation: key };
 	}
 	if (to === MAIN_NAME) {
+		// The model chosen for the session is applied to a version shown just now, before this starts a run on it.
+		await open(call).ready(context);
 		const main = (await api.conversation(conversationId(key), context))!;
-		await main.submit(messageDraft(message, author, `subagent:${api.taskId}`), context);
+		const sent = await api.commit(async (tx) => {
+			if (mainMoved(call.sources.settings.value, key)) return undefined;
+			return main.admit(tx, messageDraft(message, author, `subagent:${api.taskId}`));
+		}, context);
+		// Main moved since it was looked up: to the one shown now, never to a version nobody sees.
+		if (sent === undefined) return send(call, { to, message, wait });
 	} else await startCarrier(call, conversationId(key), to, message, author, from);
 	return { value: { sent: true as const }, conversation: key };
 }

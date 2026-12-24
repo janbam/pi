@@ -16,6 +16,7 @@ import { InboxDoc } from "@earendil-works/pi-durable";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
+	defineFacet,
 	type JsonValue,
 	obj,
 	type PiRoamPrincipal,
@@ -44,6 +45,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import {
 	type ConversationId,
+	defineExtension,
 	type EntryRecord,
 	fauxAssistantMessage,
 	fauxText,
@@ -51,7 +53,12 @@ import {
 	LiveDoc,
 	ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-roam/v1/worker";
-import { SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	HarnessPlugins,
+	type KnownSettings,
+	SessionHarness,
+	SessionSettings,
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import { StopsDoc, stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import {
 	FAUX,
@@ -213,6 +220,33 @@ async function sources() {
 	const settings = await h.host.registry(SessionSettings, context);
 	const harness = await h.host.registry(SessionHarness, context);
 	return { settings, harness, given: undefined as never };
+}
+
+/**
+ * A stand-in for the worker's settings `from`, whose main conversation becomes `to` between a look at them (a watch) and
+ * the commit that asks once more (`value`): what a switch of versions does by chance. `readied`: the main conversation at
+ * each wait for the harness to have the settings applied.
+ */
+function movingMain(from: KnownSettings, to: ConversationKey) {
+	let shown = from;
+	let target = to;
+	const settings = {
+		get value() {
+			shown = { ...shown, main: target };
+			return shown;
+		},
+		watch: async () => ({ value: shown, stop: async () => {} }),
+	};
+	const readied: ConversationKey[] = [];
+	const ready = async () => void readied.push(shown.main);
+	return {
+		settings: settings as never,
+		harness: { value: { ready } } as never,
+		readied,
+		to: (key: ConversationKey) => {
+			target = key;
+		},
+	};
 }
 
 /** The session's subagents' rows on A (the registry), by name. */
@@ -1145,6 +1179,80 @@ describe("reports, the edges", () => {
 		const [input] = await inputsBy(conversationId(branchkid), "conversation");
 		assert.equal(input!.author.kind === "conversation" && input!.author.conversation, conversationKey(branch.id));
 		assert.notEqual(input!.author.kind === "conversation" && input!.author.main, true, "not main when sent");
+	});
+
+	it("a subagent's message to the main agent goes to the version shown when it is written, never to the one just left", async () => {
+		routed([
+			[/spawn a mover/, () => subagent("spawn", { name: "mover", task: "Move along" })],
+			[/Move along/, say("Moved.")],
+		]);
+		await h.ask("spawn a mover", context);
+		await carriersDone();
+		const mover = conversationId((await registry()).get("mover")!);
+		const open = await h.harness(context);
+		const branch = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		const real = await sources();
+		const { settings, harness, readied } = movingMain(
+			real.settings.value as KnownSettings,
+			conversationKey(branch.id),
+		);
+		const moving = { ...real, settings, harness } as never;
+		const admitted: ConversationId[] = [];
+		const tool = toolOf("send", open.objects!, moving, carrier(moving));
+		const api = {
+			conversationId: mover,
+			taskId: 1,
+			commit: (change: never, ctx: typeof context) => open.durable.commit(change, ctx),
+			// The submission's id, as Durable answers it.
+			conversation: async (id: ConversationId) => ({ admit: async () => admitted.push(id) }),
+		};
+		await tool.execute({ to: "main", message: "On my way" } as never, api as never, context);
+		assert.deepEqual(admitted, [branch.id]);
+		assert.equal(readied.at(-1), conversationKey(branch.id), "the model chosen applied there first");
+	});
+
+	it("a subagent's report goes to the version shown when it is written, never to the one just left nor nowhere", async () => {
+		// Through Durable's scheduler, which faults a task that comes back without progress; the settings a stand-in.
+		const moving = movingMain(SETTINGS, ids.conversation("2"));
+		const Carrier = carrier({ settings: moving.settings, harness: moving.harness, given: undefined as never });
+		const facet = defineFacet((_host, self) =>
+			self.contribute(HarnessPlugins, [defineExtension({ name: "test.carrier", tasks: [Carrier] })]),
+		);
+		const world = await harnessWorld(context, {
+			settings: SETTINGS,
+			facets: [{ name: "test.plugin", facet }],
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+		});
+		try {
+			const open = await world.harness(context);
+			await open.ready(context);
+			FAUX.setResponses(["Moved.", "Noted."].map((text) => fauxAssistantMessage(text)));
+			const ownerless = { ownership: { kind: "ownerless" } } as const;
+			const shown = await open.durable.createConversation(ownerless, context);
+			const child = await open.durable.createConversation(ownerless, context);
+			moving.to(conversationKey(shown.id));
+			const author = { kind: "conversation", conversation: SETTINGS.main, name: "main", main: true } as const;
+			const task = await open.durable.commit(
+				(tx) =>
+					tx.createTask(
+						Carrier,
+						{ to: child.id, name: "mover", text: "Move along", first: false, author },
+						{ ownership: { kind: "conversation" }, conversationId: ROOT_CONVERSATION_ID, background: true },
+					),
+				context,
+			);
+			assert.equal((await open.durable.waitForTask(task, context)).state.outcome.status, "completed");
+			const reports = async (id: ConversationId) => {
+				const conversation = (await open.durable.conversation(id, context))!;
+				const { items } = await conversation.entries({}, 50, undefined, context);
+				return items.filter((entry) => inputAuthor(entry)?.kind === "subagent").length;
+			};
+			assert.equal(await reports(shown.id), 1);
+			assert.equal(moving.readied.at(-1), conversationKey(shown.id), "the model chosen applied there first");
+			assert.equal(await reports(ROOT_CONVERSATION_ID), 0);
+		} finally {
+			await world.close(context);
+		}
 	});
 
 	it("a failed run that took a steer reports once per input, each in full", async () => {

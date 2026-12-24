@@ -73,6 +73,7 @@ import { SENDERS } from "./senders.ts";
 import { ConversationSettings, locationsOf } from "./settings.ts";
 import { InterfaceHarnessParts, ThingHarnessParts } from "./thing-harness.ts";
 import { KindTools } from "./thing-tools.ts";
+import { mainMoved, refuseUnshown } from "./unshown.ts";
 import { Wakeups } from "./wakeups.ts";
 
 /**
@@ -347,18 +348,35 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			const deadline = epochPlus(epochNow(), READY_MS);
 			await ready(context);
 			refuseEnded();
+			// Whose choices are applied now: main may move while the mentions are read.
+			const now = settings.value;
+			let readyOn = now?.known === true ? now.main : undefined;
 			const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);
 			refuseEnded();
 			const { durable, parts } = opened.value;
-			const key = conversation ?? (await mainNow(context));
-			const target = await durable.conversation(conversationId(key), context);
-			if (target === undefined) throw invalid("args", `harness: no conversation ${key}`);
-			const placed = await fittedImages(expanded.mentions, target, parts, runtime.value.images, context);
-			// Again at the write: the work may have ended (its Durable closing) while the conversation was looked up; a
-			// send submitted before the end is frozen with the rest of the work.
-			refuseEnded();
-			const draft = inputDraft(author, expanded.text, placed, entry, chat);
-			return (await target.submit({ ...draft, requestId, whenBusy }, context)).id;
+			for (;;) {
+				const key = conversation ?? (await mainNow(context));
+				// Main moved since the agents were ready: what is chosen for it is applied before anything runs on it.
+				if (conversation === undefined && key !== readyOn) {
+					await ready(context);
+					readyOn = key;
+				}
+				const target = await durable.conversation(conversationId(key), context);
+				if (target === undefined) throw invalid("args", `harness: no conversation ${key}`);
+				const placed = await fittedImages(expanded.mentions, target, parts, runtime.value.images, context);
+				// Again at the write: the work may have ended (its Durable closing) while the conversation was looked up; a
+				// send submitted before the end is frozen with the rest of the work.
+				refuseEnded();
+				const draft = inputDraft(author, expanded.text, placed, entry, chat);
+				// Which conversation is shown is asked in the commit that places the input (`unshown.ts`).
+				const id = await target.commit(async (tx) => {
+					if (conversation === undefined && mainMoved(settings.value, key)) return undefined;
+					await refuseUnshown(settings.value, tx, target.id, requestId);
+					return target.admit(tx, { ...draft, requestId, whenBusy });
+				}, context);
+				if (id !== undefined) return id;
+				// It named no conversation, so it follows main, which moved since it was looked up.
+			}
 		},
 	};
 	self.contribute(SessionHarness, harness);

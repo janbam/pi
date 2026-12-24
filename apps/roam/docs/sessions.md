@@ -24,6 +24,19 @@ the session's own hold, never a list and A; loading until it answers: draw the l
 conversation). Never compare a key with the root's
 to ask "is it main"; a "main only" check is the calling conversation's record (`topLevel`, `/v1/worker/harness`).
 
+`setMain` takes the model, the location and the compaction chosen for the conversation it leaves along, in the same
+write: they are the person's choice for the session, whichever version shows.
+
+A move of main leaves a **version nobody is shown**, where a run would work out of everyone's sight. A person's message
+still named to it (a page that hasn't heard of the move, an old version open beside the transcript) is refused in the
+commit that would place it, a chat message too, and comes back into the draft, which is the session's whatever version
+shows. What names no conversation (server code's input) and what subagents tell the main agent follows main at that
+commit. `refuseUnshown` and `mainMoved` (`/v1/worker/harness`) say it for a plugin that places inputs through Durable
+itself. So whoever moves main waits until `SessionSettings.main` says so, then looks once for a run on the conversation
+left: none starts there later, but for the answer to a question asked there. Beside the transcript (a `~c/…/~entry/…`
+link) such a version is only to read. Only a version's first input goes through
+before it is main, so a new version can be started before it is shown.
+
 ### The session workspace
 
 `pi.sessions.session` is a leaf workspace with `agent: true`: the things layer puts the party "this
@@ -533,8 +546,8 @@ left to keep them by.
   under its frame, `below`, completions at their triggers; target §18). `send(parts, whenBusy, ctx, files?)` says how the message reaches an agent that works: Send and
   Enter steer (taken at its next step), Alt+Enter queues it until the run ended (`followUp`); in a session
   (`where.session`) a right click or a long press on Send opens its menu (`send-menu.tsx`, Max's Composer spec), Steer
-  and Queue with their keys, just above Send. Its `draft` key (`<session>/<conversation>`) keeps the draft per person
-  and device across page loads: its words are the transcript's stored page slot `draft` (`draft.ts`, `evict: "last"`: a
+  and Queue with their keys, just above Send. Its `draft` key (`conversationDraft`: one for the session whichever of its
+  versions shows, one per subagent) keeps the draft per person and device across page loads: its words are the transcript's stored page slot `draft` (`draft.ts`, `evict: "last"`: a
   full storage gives up every layout and width before them), the failure, the sends put back and the send count a page
   slot beside it; a stored draft the chips' schema refuses (an older shape) is dropped, and storage that can't keep the
   words (refused, or full even then) shows "This draft can't be saved on this device". `header` is what the placing view
