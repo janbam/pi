@@ -47,12 +47,21 @@ async function standIn(search: (query: SearchQuery, ctx: Context) => Promise<Sea
 				piKeysStandIn(),
 				{
 					serve: (host) => {
-						host.serve(SessionSearch, () => ({ search }), {
-							admit: (_params, principal) => {
-								assert.equal(principal.kind, "person");
-								return constant(allow({ person: principal.person }));
+						host.serve(
+							SessionSearch,
+							() => ({
+								search,
+								window: async () => {
+									throw new Error("window unused in message-search stand-in");
+								},
+							}),
+							{
+								admit: (_params, principal) => {
+									assert.equal(principal.kind, "person");
+									return constant(allow({ person: principal.person }));
+								},
 							},
-						});
+						);
 					},
 				},
 			],

@@ -279,6 +279,53 @@ describe("search index", () => {
 		assert.deepEqual(db.history({ ...args, query: "...", limit: 20 }), { hits: [], more: false, indexedThrough: 50 });
 	});
 
+	it("reads chronological windows with conversation filter and exclusive before pagination", () => {
+		const fill = (session: Batch["session"], conversation: Batch["conversation"], messages: Batch["messages"]) => {
+			const start = db.bookmark(session, conversation);
+			assert.ok(start);
+			const through = messages.at(-1)?.entry;
+			assert.ok(through);
+			db.index({ session, conversation, generation: start.generation, after: 0, through, messages });
+		};
+		fill(OTHER, MAIN, [{ ...MESSAGE, entry: ids.entry(9), text: "other session" }]);
+		fill(SESSION, MAIN, [
+			{ entry: ids.entry(1), role: "user", messageAt: epochOf(10), text: "first" },
+			{ entry: ids.entry(2), role: "assistant", messageAt: epochOf(20), text: "second" },
+			{ entry: ids.entry(4), role: "user", messageAt: epochOf(40), text: "fourth" },
+		]);
+		fill(SESSION, BRANCH, [{ entry: ids.entry(3), role: "assistant", messageAt: epochOf(30), text: "branch" }]);
+
+		const newest = db.window({ session: SESSION, limit: 2 });
+		assert.deepEqual(
+			newest.messages.map(({ conversation, entry, text }) => [conversation, entry, text]),
+			[
+				[BRANCH, 3, "branch"],
+				[MAIN, 4, "fourth"],
+			],
+		);
+		assert.equal(newest.more, true);
+
+		const older = db.window({ session: SESSION, before: ids.entry(3), limit: 10 });
+		assert.deepEqual(
+			older.messages.map(({ entry, text }) => [entry, text]),
+			[
+				[1, "first"],
+				[2, "second"],
+			],
+		);
+		assert.equal(older.more, false);
+
+		const mainOnly = db.window({ session: SESSION, conversation: MAIN, limit: 2 });
+		assert.deepEqual(
+			mainOnly.messages.map(({ entry, text }) => [entry, text]),
+			[
+				[2, "second"],
+				[4, "fourth"],
+			],
+		);
+		assert.equal(mainOnly.more, true);
+	});
+
 	it("leaves an incompatible index unchanged when opened after startup", () => {
 		db.close();
 		{

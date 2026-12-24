@@ -63,6 +63,7 @@ export default defineFacet((host, self) => {
 				matchingSessions: async ({ query }) => database.value.matchingSessions(query),
 				visibleMatches: async (query) => database.value.visibleMatches(query),
 				history: async (query) => database.value.history(query),
+				window: async (query) => database.value.window(query),
 			};
 		},
 		// Feed calls already have spans; don't add a second method span for each indexed batch.

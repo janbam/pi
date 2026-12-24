@@ -57,17 +57,53 @@ const SearchQuery = obj({ query: str({ max: QUERY_MAX }), limit: int({ min: 1, m
 /** The search terms and maximum number of accessible matches to return. */
 export type SearchQuery = Static<typeof SearchQuery>;
 
-/** Searches message text only, as the person holding this object, without reaching a worker. */
+/** A Durable entry id of a conversation's history, as a history search takes and answers it. */
+export const HistoryEntryId = int<EntryId>({ min: 1, max: Number.MAX_SAFE_INTEGER });
+
+/** One indexed transcript message returned by a zero-wake session window read. */
+export const WindowMessage = obj({
+	conversation: ConversationKey,
+	entry: HistoryEntryId,
+	role: oneOf("user", "assistant"),
+	messageAt: EpochMs,
+	text: str(),
+});
+
+/** One indexed transcript message returned by a zero-wake session window read. */
+export type WindowMessage = Static<typeof WindowMessage>;
+
+/** Requests up to `limit` newest indexed messages in `session`, optionally filtered by `conversation` and `before`. */
+export const WindowQuery = obj({
+	session: SessionId,
+	conversation: opt(ConversationKey),
+	before: opt(HistoryEntryId),
+	limit: int({ min: 1, max: 100 }),
+});
+
+/** Requests up to `limit` newest indexed messages in `session` (see `WindowQuery`). */
+export type WindowQuery = Static<typeof WindowQuery>;
+
+/** A chronological window of indexed messages, whether older messages remain, and live session metadata. */
+export const WindowResult = obj({
+	messages: arr(WindowMessage, { max: 100 }),
+	more: bool(),
+	place: SearchPlace,
+});
+
+/** A chronological window of indexed messages (see `WindowResult`). */
+export type WindowResult = Static<typeof WindowResult>;
+
+/** Searches and reads indexed message text as the person holding this object, without reaching a worker. */
 export const SessionSearch = searchPlugin.remote("sessions", {
 	version: 1,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({ person: PersonId }),
-	methods: { search: method(SearchQuery, arr(SearchHit)) },
+	methods: {
+		search: method(SearchQuery, arr(SearchHit)),
+		window: method(WindowQuery, WindowResult),
+	},
 });
-
-/** A Durable entry id of a conversation's history, as a history search takes and answers it. */
-export const HistoryEntryId = int<EntryId>({ min: 1, max: Number.MAX_SAFE_INTEGER });
 
 /**
  * The fields of one worker's search of one of its session's conversations: every term of `query` required, only
