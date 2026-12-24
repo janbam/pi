@@ -5981,7 +5981,8 @@ Pickers use actor projections, not raw rows:
     the chat list stay chat. `definition` also answers such a model its kind's `typed` lists now (the same Use rule). On
     the worker, `TypedModels` (`/v1/worker/providers`) lists them and fetches one for a call, which the harness's
     `Models` then calls through its held provider (`generateImages`, `classify`), bound to its definition as a chat
-    request is: the model tools plugin's tools use it.
+    request is: the model tools plugin's tools use it. Its `chat` fetches a chat model the same way, also one no
+    conversation of the session chose (`Models.completeSimple` then calls it); the session's models stay the chosen.
   - `useSessionModels(workspace, agents)` holds the provider list and each listed provider's
     `ModelProviderModels` through `useHeld` (one hold per provider for the page, shared across sessions) and answer
     `ProviderRows[]` (`{ provider, name, providerName, models }`, `provider` the model provider's thing id, a

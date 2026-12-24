@@ -59,6 +59,7 @@ import {
 import { ModelsInUse } from "../models-in-use.ts";
 import { ModelProviderAccount, ModelProviderStore, ProviderCatalog } from "../own.server.ts";
 import { ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "../own.ts";
+import { typedModelAccess } from "../typed-models.ts";
 import { catalogStandIn } from "./catalog-stand-in.ts";
 import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
@@ -220,6 +221,42 @@ describe("the models in use", () => {
 				{ provider: "anthropic", apiKey: "sk-test" },
 			]);
 			assert.equal(code.loads(), 1);
+			cancel();
+		});
+	});
+
+	it("fetches a chat model no setting names for a call, and lists only the named ones", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, models[0]!),
+				() => code.entry,
+				UNWARMED,
+			);
+			const access = typedModelAccess(inUse);
+			await assert.rejects(access.chat(held.thing, models[1]!, context), { code: "pi.providers.loading" });
+			const { context: give, cancel } = withCancel(context);
+			inUse.attach(objectsOf(session), onTestHost(give));
+			await inUse.ready([held], within("the models", context));
+			const registry = createModels();
+			registry.setProvider(inUse.provider(held));
+
+			const model = await access.chat(held.thing, models[1]!, context);
+			const answer = await registry.completeSimple(model, {
+				messages: [{ role: "user", content: "hello", timestamp: 0 }],
+			});
+			assert.equal(answer.stopReason, "stop", JSON.stringify(answer));
+			assert.deepEqual(code.seen, [{ provider: "anthropic", apiKey: "sk-test" }]);
+			assert.equal(code.sent[0]?.id, models[1]);
+
+			// The session's own models are still the chosen one alone.
+			assert.equal(registry.getModel(held.thing, models[1]!), undefined);
+			assert.deepEqual(
+				registry.getAllModels(held.thing).map(({ id }) => id),
+				[models[0]],
+			);
+			await assert.rejects(access.chat(held.thing, "no-such-model" as ModelId, context), { code: NOT_OFFERED });
+			await assert.rejects(access.model(held.thing, models[1]!, "classifier", context), { code: NOT_OFFERED });
 			cancel();
 		});
 	});

@@ -19,9 +19,10 @@
 // account (`ModelProviderModels.defined`: its configuration changed a definition no row shows) fetches its models in
 // use again, as a new refresh time does.
 //
-// An image or classifier model is fetched for a call (`typed`), under the same Use rule on the server, of a provider
-// held with Use here; its definition is kept apart from the chat models' (no reconciliation drops it: no setting names
-// it), and fetched again only when a bound request of it is refused as stale.
+// An image or classifier model, or a chat model no setting names, is fetched for a call (`fetched`), under the same Use
+// rule on the server, of a provider held with Use here; its definition is kept apart from the models in use, whose list
+// stays the named ones (no reconciliation follows it), and fetched again only when a bound request of it is refused as
+// stale. A model both named and fetched is the named one; its rows no longer offering it drops both.
 
 import {
 	type Api,
@@ -111,8 +112,8 @@ export class ModelsInUse {
 	readonly #loaded = new WeakMap<ModelProviderRequests, Promise<Provider>>();
 	/** Each held model provider's pi-ai provider, while its reference is the same. */
 	#providers = new Map<ProviderId, { readonly ref: Held["ref"]; readonly provider: Provider }>();
-	/** The image and classifier models fetched for calls, by provider. */
-	readonly #typed = new Map<ProviderId, Map<ModelId, Defined>>();
+	/** The models fetched for calls, of any type, by provider. */
+	readonly #fetched = new Map<ProviderId, Map<ModelId, Defined>>();
 	/** Each held model provider's kind, as its provider was asked for (a thing's kind never changes). */
 	/** pi-ai's request code of each API a model on an API its provider doesn't stream uses, made at its first use. */
 	readonly #streams = new CompatibleStreams();
@@ -198,11 +199,14 @@ export class ModelsInUse {
 			models: (thing) => this.models(thing),
 			allModels: (thing) => [
 				...this.models(thing),
-				...Array.from(this.#typed.get(thing)?.values() ?? [], ({ model }) => model),
+				// A chat model fetched for a call is not the session's: listed only when named.
+				...Array.from(this.#fetched.get(thing)?.values() ?? [], ({ model }) => model).filter(
+					(model) => !isModelType(model, "chat"),
+				),
 			],
 			definition: (thing, model) =>
 				this.#states.get(thing)?.definitions.get(model as ModelId)?.defined ??
-				this.#typed.get(thing)?.get(model as ModelId),
+				this.#fetched.get(thing)?.get(model as ModelId),
 			redefined: (thing, model, revision, signal) => this.#redefined(thing, model as ModelId, revision, signal),
 			code: (kind) => this.#load(kind),
 			streams: (api) => this.#streams.of(api),
@@ -235,27 +239,25 @@ export class ModelsInUse {
 	}
 
 	/**
-	 * Image or classifier model `model` of model provider `provider`, fetched now for a call (under the model provider's
+	 * Model `model` (of any type) of model provider `provider`, fetched now for a call (under the model provider's
 	 * id, the request's model for `Models`) under `SessionModels`' Use rule; refused while `SessionModels` isn't held, and
 	 * for a model the provider doesn't offer, or one the agents may not Use (`NOT_OFFERED`).
 	 */
-	async typed(provider: ProviderId, model: ModelId, context: Context): Promise<AnyModel> {
+	async fetched(provider: ProviderId, model: ModelId, context: Context): Promise<AnyModel> {
 		const held = this.#held;
 		if (held === undefined) throw stillLoading();
-		return (await this.#fetchTyped(held, provider, model, context)).model;
+		return (await this.#fetchForCall(held, provider, model, context)).model;
 	}
 
-	/** Fetches `provider`'s image or classifier `model` through `held` and keeps it for calls. */
-	async #fetchTyped(held: Attached, provider: ProviderId, model: ModelId, context: Context): Promise<Defined> {
+	/** Fetches `provider`'s `model` through `held` and keeps it for calls. */
+	async #fetchForCall(held: Attached, provider: ProviderId, model: ModelId, context: Context): Promise<Defined> {
 		const defined = await this.#definitionOf(held, provider, model, context);
-		if (isModelType(defined.model, "chat"))
-			throw new PluginError(NOT_OFFERED, `providers: ${model} of ${provider} is a chat model`);
-		let typed = this.#typed.get(provider);
-		if (typed === undefined) {
-			typed = new Map();
-			this.#typed.set(provider, typed);
+		let fetched = this.#fetched.get(provider);
+		if (fetched === undefined) {
+			fetched = new Map();
+			this.#fetched.set(provider, fetched);
 		}
-		typed.set(model, defined);
+		fetched.set(model, defined);
 		return defined;
 	}
 
@@ -317,6 +319,8 @@ export class ModelsInUse {
 		for (const model of models) {
 			if (!offered.has(model)) {
 				changed = state.definitions.delete(model) || changed;
+				// Also as fetched for a call: a request for a model no longer offered is refused, never sent.
+				this.#fetched.get(provider)?.delete(model);
 				continue;
 			}
 			if (
@@ -389,13 +393,13 @@ export class ModelsInUse {
 	 */
 	async #redefined(provider: ProviderId, model: ModelId, revision: string, signal: AbortSignal): Promise<void> {
 		const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
-		const typed = this.#typed.get(provider)?.get(model);
+		const fetched = this.#fetched.get(provider)?.get(model);
 		const held = this.#held;
-		if (typed !== undefined && this.#states.get(provider)?.definitions.has(model) !== true) {
+		if (fetched !== undefined && this.#states.get(provider)?.definitions.has(model) !== true) {
 			// Fetched for a call: fetched again now, for no reconciliation follows it.
-			if (typed.kind !== "bound" || typed.revision !== revision) return;
+			if (fetched.kind !== "bound" || fetched.revision !== revision) return;
 			if (held === undefined) throw stillLoading();
-			await this.#fetchTyped(held, provider, model, context);
+			await this.#fetchForCall(held, provider, model, context);
 			return;
 		}
 		for (;;) {
