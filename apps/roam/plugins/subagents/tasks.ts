@@ -37,11 +37,12 @@ import {
 	type TaskRuntime,
 	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
-import type {
-	KnownSettings,
-	OpenHarness,
-	SessionObjects,
-	SessionSettings,
+import {
+	type KnownSettings,
+	mainMoved,
+	type OpenHarness,
+	type SessionObjects,
+	type SessionSettings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { StopsDoc } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type Outcome, outcomeOf, reportAuthor } from "./outcome.ts";
@@ -167,7 +168,7 @@ export function carrier(sources: SubagentSources) {
 					model !== null &&
 					runtime.models.getModel(model.provider, model.model) === undefined
 				)
-					return endUnsent(sources, runtime, task.input, notSent(model), context);
+					return endUnsent(sources, runtime, task, notSent(model), context);
 				return runtime.commit(() => ({ status: "running", checkpoint: { phase: "deliver" } }), context);
 			},
 			deliver: async (task, runtime, context) => {
@@ -200,6 +201,7 @@ export function carrier(sources: SubagentSources) {
 				const conversation = (await runtime.conversation(back.id, context))!;
 				// Decided and reported in the commit that ends the carrier: a replay reports nothing twice.
 				return runtime.commit(async (tx) => {
+					if (leftBehind(sources, task.input, back)) return again(task.state.checkpoint);
 					// The main agent's stop silences only what its abort ended: an answer that won the race is reported.
 					const stopped = settled.status === "unanswered" && settled.reason === "aborted";
 					const outcome = quiet && stopped ? undefined : await news(tx, to, senderKey(task.input), settled);
@@ -244,6 +246,19 @@ async function sender(
 	const settings = await known(sources, context);
 	if (input.from === undefined) return { id: conversationId(settings.main), archived: false };
 	return { id: input.from, archived: settings.conversations.get(conversationKey(input.from))?.archived === true };
+}
+
+/**
+ * Whether the main agent's report would go to a version nobody is shown any more, asked in the commit that places it:
+ * main moved since `back` was looked up.
+ */
+function leftBehind(sources: SubagentSources, input: CarrierInput, back: { readonly id: ConversationId }): boolean {
+	return input.from === undefined && mainMoved(sources.settings.value, conversationKey(back.id));
+}
+
+/** The phase of `checkpoint` once more, which looks main up again. */
+function again(checkpoint: CarrierState) {
+	return { status: "running" as const, checkpoint };
 }
 
 /**
@@ -298,7 +313,7 @@ function notSent(model: { readonly provider: string; readonly model: string }): 
 async function endUnsent(
 	sources: SubagentSources,
 	runtime: CarrierRuntime,
-	input: CarrierInput,
+	{ input, state }: { readonly input: CarrierInput; readonly state: { readonly checkpoint: CarrierState } },
 	outcome: Outcome,
 	context: PhaseContext,
 ): Promise<void> {
@@ -311,6 +326,7 @@ async function endUnsent(
 	const back = await sender(sources, input, context);
 	const conversation = (await runtime.conversation(back.id, context))!;
 	return runtime.commit(async (tx) => {
+		if (leftBehind(sources, input, back)) return again(state.checkpoint);
 		await conversation.admit(tx, delivered(report(input.to, input.name, outcome), back, runtime.now()));
 		return done(null);
 	}, context);

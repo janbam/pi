@@ -51,7 +51,7 @@ import {
 	LiveDoc,
 	ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-roam/v1/worker";
-import { SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { type KnownSettings, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { StopsDoc, stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import {
 	FAUX,
@@ -66,7 +66,7 @@ import {
 import { asAgents } from "../../../test/sessions-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { type SubagentAction, subagentTool } from "../names.ts";
-import { Anchor, carrier } from "../tasks.ts";
+import { Anchor, carrier, done } from "../tasks.ts";
 import { subagentTools } from "../tool.ts";
 import subagentsFacet from "../worker.ts";
 
@@ -1145,6 +1145,64 @@ describe("reports, the edges", () => {
 		const [input] = await inputsBy(conversationId(branchkid), "conversation");
 		assert.equal(input!.author.kind === "conversation" && input!.author.conversation, conversationKey(branch.id));
 		assert.notEqual(input!.author.kind === "conversation" && input!.author.main, true, "not main when sent");
+	});
+
+	it("what a subagent tells the main agent goes to the version shown when it is written, never to the one just left", async () => {
+		routed([
+			[/spawn a mover/, () => subagent("spawn", { name: "mover", task: "Move along" })],
+			[/Move along/, say("Moved.")],
+		]);
+		await h.ask("spawn a mover", context);
+		await carriersDone();
+		const mover = conversationId((await registry()).get("mover")!);
+		const open = await h.harness(context);
+		const child = (await open.durable.conversation(mover, context))!;
+		const settled = await (await child.submit({ type: "input", content: "Move along" }, context)).wait(context);
+		const branch = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+
+		// Main moves between a look at it and the commit: the settings a stand-in, changed as the commit begins.
+		const real = await sources();
+		const shown = { value: real.settings.value as KnownSettings };
+		const settings = {
+			get value() {
+				return shown.value;
+			},
+			watch: async () => ({ value: shown.value, stop: async () => {} }),
+		};
+		const moving = { ...real, settings } as never;
+		const admitted: ConversationId[] = [];
+		const conversation = async (id: ConversationId) => ({
+			// The submission's id, as Durable answers it.
+			admit: async () => admitted.push(id),
+		});
+		const commit = (change: never, ctx: typeof context) => {
+			shown.value = { ...shown.value, main: conversationKey(branch.id) };
+			return open.durable.commit(change, ctx);
+		};
+		const checkpoint = { phase: "settled", attempt: 1 };
+		const report = () =>
+			carrier(moving).definition.phases.settled(
+				{ input: { to: mover, name: "mover" }, state: { checkpoint } } as never,
+				{
+					readSignal: async (_signal: unknown, key: string) =>
+						key === "settled-1" ? { kind: "value", value: settled } : undefined,
+					conversation,
+					commit,
+					now: () => Date.now(),
+				} as never,
+				context,
+			);
+		assert.deepEqual(await report(), { status: "running", checkpoint }, "looks again");
+		assert.deepEqual(admitted, []);
+		assert.deepEqual(await report(), done(null));
+		assert.deepEqual(admitted, [branch.id]);
+
+		shown.value = { ...shown.value, main: conversationKey(ROOT_CONVERSATION_ID) };
+		admitted.length = 0;
+		const tool = toolOf("send", open.objects!, moving, carrier(moving));
+		const api = { conversationId: mover, taskId: 1, commit, conversation };
+		await tool.execute({ to: "main", message: "On my way" } as never, api as never, context);
+		assert.deepEqual(admitted, [branch.id]);
 	});
 
 	it("a failed run that took a steer reports once per input, each in full", async () => {

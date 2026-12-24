@@ -90,6 +90,8 @@ export {
 	workspaceTools,
 } from "./thing-tools.ts";
 export { type SwitchedNamespace, switchedTools, switchesTools } from "./tool-switches-worker.ts";
+// What a plugin asks that places inputs through Durable itself: is this version of the session still the one shown.
+export { mainMoved, refuseUnshown } from "./unshown.ts";
 
 /**
  * Extensions installed in every conversation of the session, before work resumes: one contribution per facet, an array.

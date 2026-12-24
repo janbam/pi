@@ -225,7 +225,7 @@ class HandedSend {
 	enter(conversation: ConversationKey): void {
 		if (this.#stage.kind !== "waiting") return;
 		const { person, session, message } = this.asked;
-		const draft = conversationDraft(session, conversation);
+		const draft = conversationDraft(session);
 		const target = draftStoreOf(this.#host, person, draft);
 		const shown: HandedShown = { id: this.id, message, person, draft };
 		this.#stage = { kind: "in", conversation, target, draft, number: target.handedIn(), shown };

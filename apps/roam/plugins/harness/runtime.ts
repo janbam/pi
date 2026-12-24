@@ -35,17 +35,14 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import {
 	type Conversation,
-	type ConversationId,
 	createFitImagesExtension,
 	createRegistry,
-	type EntryId,
 	fitImages,
 	Harness,
 	hold,
 	type ImageProcessor,
 	imageLimits,
 	StoreStorage,
-	type Tx,
 	type Wake,
 	WorkerBusy,
 	WorkerRuntime,
@@ -54,14 +51,7 @@ import {
 import { AgentParts, type Owners, type Plugins, type Tables } from "./agent-parts.ts";
 import { sessionCodemode, workerSandbox } from "./codemode.ts";
 import { type CodemodeChoice, codemodeIn } from "./codemode-choice.ts";
-import {
-	type ConversationKey,
-	conversationId,
-	conversationKey,
-	type ExpandedMention,
-	INPUT_ENTRY,
-	inputDraft,
-} from "./contract.ts";
+import { type ConversationKey, conversationId, type ExpandedMention, INPUT_ENTRY, inputDraft } from "./contract.ts";
 import {
 	type Deadline,
 	HarnessPlugins,
@@ -83,6 +73,7 @@ import { SENDERS } from "./senders.ts";
 import { ConversationSettings, locationsOf } from "./settings.ts";
 import { InterfaceHarnessParts, ThingHarnessParts } from "./thing-harness.ts";
 import { KindTools } from "./thing-tools.ts";
+import { mainMoved, refuseUnshown } from "./unshown.ts";
 import { Wakeups } from "./wakeups.ts";
 
 /**
@@ -334,29 +325,6 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	const refuseEnded = (): void => {
 		if (over()) throw forbidden("harness: this session's work ended", { message: messages.message("workEnded") });
 	};
-	/** Whether another conversation than `key` is the main one now. */
-	const movedFrom = (key: ConversationKey): boolean => {
-		const now = settings.value;
-		return now?.known === true && now.main !== key;
-	};
-	/**
-	 * Refuses, in the commit `tx` that would place it, an input named to conversation `id` when that is a version of the
-	 * session nobody is shown any more: a top-level conversation that isn't main and was written to before. A page that
-	 * hasn't heard of the switch yet sends such a one, and its run would work out of sight of everyone, with the session
-	 * read as idle. A version's first input is let through, as a switch to a new version places it before it shows it; so
-	 * is a repeat of an input placed already, which places nothing.
-	 */
-	const refuseUnshown = async (tx: Tx, id: ConversationId, requestId: string): Promise<void> => {
-		if (!movedFrom(conversationKey(id))) return;
-		if ((await tx.submissionByRequest(id, requestId)) !== undefined) return;
-		const record = await tx.conversation(id);
-		if (record === undefined || record.owner !== undefined) return;
-		const own = { conversationId: id, minEntryId: ((record.parent?.at ?? 0) + 1) as EntryId } as const;
-		if ((await tx.scanEntries(own, 1)).items.length === 0) return;
-		throw forbidden(`harness: conversation ${conversationKey(id)} is not the one this session shows`, {
-			message: messages.message("notShown"),
-		});
-	};
 	const harness: OpenHarness = {
 		get durable() {
 			return opened.value.durable;
@@ -392,11 +360,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				// send submitted before the end is frozen with the rest of the work.
 				refuseEnded();
 				const draft = inputDraft(author, expanded.text, placed, entry, chat);
-				// Which conversation is shown is checked in the commit that places the input: whoever moves main and then
-				// looks for a run on the conversation left sees every one.
+				// Which conversation is shown is asked in the commit that places the input (`unshown.ts`).
 				const id = await target.commit(async (tx) => {
-					if (conversation === undefined && movedFrom(key)) return undefined;
-					await refuseUnshown(tx, target.id, requestId);
+					if (conversation === undefined && mainMoved(settings.value, key)) return undefined;
+					await refuseUnshown(settings.value, tx, target.id, requestId);
 					return target.admit(tx, { ...draft, requestId, whenBusy });
 				}, context);
 				if (id !== undefined) return id;

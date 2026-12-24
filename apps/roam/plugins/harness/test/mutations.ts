@@ -565,14 +565,14 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an input named to a version nobody is shown is refused at its write",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\t\t\tawait refuseUnshown(tx, target.id, requestId);\n",
+		find: "\t\t\t\t\tawait refuseUnshown(settings.value, tx, target.id, requestId);\n",
 		replace: "",
 		tests: RUNTIME,
 	},
 	{
 		rule: "an input that names no conversation follows main when it moves before the write",
 		file: `${H}/runtime.ts`,
-		find: "if (conversation === undefined && movedFrom(key)) return undefined;",
+		find: "if (conversation === undefined && mainMoved(settings.value, key)) return undefined;",
 		replace: "if (conversation === undefined) return target.admit(tx, { ...draft, requestId, whenBusy });",
 		tests: RUNTIME,
 	},

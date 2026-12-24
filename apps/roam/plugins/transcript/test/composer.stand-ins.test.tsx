@@ -17,7 +17,8 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, sessionOf } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, forbidden, sessionOf } from "@earendil-works/pi-roam/v1";
+import { type ConversationKey, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { insertText, type StandInAnswers } from "@earendil-works/pi-roam/v1/testing/page";
@@ -458,6 +459,45 @@ describe("the composer on page stand-ins", () => {
 		await present('[data-composer] [data-notice="negative"]');
 		await waitFor(() => assert.ok(field().length >= 1_000_001, "the text came back"));
 		assert.deepEqual(w!.page.errors, []);
+	});
+
+	it("keeps what is written when the session shows another version, and brings a send refused for it there", async () => {
+		const refusal = Promise.withResolvers<void>();
+		w = await transcriptWorld(
+			{
+				sessions: [{ session: deploy, name: "Deploy fix" }],
+				query: "",
+				answers: (call, ctx) =>
+					call.method === "submit"
+						? refusal.promise.then(() => {
+								throw forbidden("the session shows another version");
+							})
+						: ANSWERS(call, ctx),
+			},
+			context,
+		);
+		const { harness } = w.conversations.get(deploy)!;
+		const ownerless = { ownership: { kind: "ownerless" } } as const;
+		const other = conversationKey((await harness.createConversation(ownerless, context)).id);
+		/** The composer as the session's screens place it: another one for each version. */
+		const shows = (conversation: ConversationKey) =>
+			w!.show(
+				<div data-shows={conversation}>
+					<SessionComposer conversation={conversation} key={conversation} session={sessionOf(deploy)} />
+				</div>,
+			);
+		shows(ROOT_CONVERSATION);
+		await type("sent too late");
+		await send();
+		await waitFor(() => assert.equal(calls("submit").length, 1));
+		await type("half a thought");
+		shows(other);
+		await present(`[data-shows="${other}"] [data-message]`);
+		await waitFor(() => assert.equal(field(), "half a thought"));
+		refusal.resolve();
+		await waitFor(() => assert.equal(field(), "sent too late\nhalf a thought"));
+		await present(`[data-shows="${other}"] [data-notice="negative"]`);
+		assert.deepEqual(w.page.errors, []);
 	});
 
 	// The desktop's run stays in the browser.
