@@ -27,12 +27,18 @@ const partOf = (session: SessionId, conversation: ConversationKey) => `${session
  * Brings message `entry` (a sent message's or an answer's entry) into view in `conversation`'s transcript, without
  * a step in the history: now where the session shows that conversation, else once it does. One function for the page's
  * life. It focuses nothing: a transcript behind another view is the caller's to bring forward (`useOpenConversation`).
+ * It answers how to take this one ask back while it still waits, for a caller whose switch to that conversation was
+ * refused: left waiting, it would move a reader who gets there later for another reason. Never a newer ask, or one a
+ * transcript took already.
  */
-export function useRevealEntry(): (session: SessionId, conversation: ConversationKey, entry: EntryId) => void {
+export function useRevealEntry(): (session: SessionId, conversation: ConversationKey, entry: EntryId) => () => void {
 	const host = useHost();
 	return useCallback(
 		(session, conversation, entry) => {
-			slotOf(host, EntryReveal, partOf(session, conversation)).set({ entry, visit: crypto.randomUUID() });
+			const waiting = slotOf(host, EntryReveal, partOf(session, conversation));
+			const ask: Ask = { entry, visit: crypto.randomUUID() };
+			waiting.set(ask);
+			return () => void waiting.set((now) => (now === ask ? undefined : now));
 		},
 		[host],
 	);
@@ -40,9 +46,10 @@ export function useRevealEntry(): (session: SessionId, conversation: Conversatio
 
 /**
  * The ask the transcript of `conversation` goes by, taken once by the one that `takes` them (the main transcript, not a
- * side tab of the same conversation): the last one, until `address` (which message the address names, if any) names
- * another than it did then, or until its message was in view for a moment (`landed`, called once it is). `drop` gives
- * it up.
+ * side tab of the same conversation): the last one, until its message was in view for a moment (`landed`, called once it
+ * is), or until the reader goes elsewhere: `address` (which message the address names, if any) names one it didn't when
+ * the ask was taken, or another conversation shows. Then it is over for good, also when the reader comes back. `drop`
+ * gives it up.
  */
 export function useAsked(at: {
 	readonly session: SessionId;
@@ -62,7 +69,16 @@ export function useAsked(at: {
 	}, [taken, setWaiting]);
 	const holds = taken?.part === part && (address === undefined || address === taken.address);
 	const ask = holds ? taken.ask : undefined;
-	const drop = useCallback(() => setTaken(undefined), []);
+	// This ask alone: an answer or a timer of an earlier one ends no later one.
+	const drop = useCallback(() => setTaken((now) => (now?.ask === ask ? undefined : now)), [ask]);
+	useLayoutEffect(() => {
+		if (taken === undefined) return;
+		// Once the reader has gone elsewhere, not only while they are there: coming back must not jump. At the commit, as
+		// React may abandon a render that got there.
+		if (!holds) setTaken(undefined);
+		// The address it was taken beside is gone: the same one again is the reader's own next step.
+		else if (address !== taken.address) setTaken({ ...taken, address });
+	}, [taken, holds, address]);
 	const [seen, setSeen] = useState<Ask>();
 	const landed = useCallback(() => setSeen(ask), [ask]);
 	useEffect(() => {
