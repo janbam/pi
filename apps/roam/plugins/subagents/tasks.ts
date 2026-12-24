@@ -168,7 +168,7 @@ export function carrier(sources: SubagentSources) {
 					model !== null &&
 					runtime.models.getModel(model.provider, model.model) === undefined
 				)
-					return endUnsent(sources, runtime, task, notSent(model), context);
+					return endUnsent(sources, runtime, task.input, notSent(model), context);
 				return runtime.commit(() => ({ status: "running", checkpoint: { phase: "deliver" } }), context);
 			},
 			deliver: async (task, runtime, context) => {
@@ -197,18 +197,11 @@ export function carrier(sources: SubagentSources) {
 							: done(outcome);
 					}, context);
 				const quiet = (await runtime.readSignal(Quiet, QUIET, context)) !== undefined;
-				const back = await sender(sources, task.input, context);
-				const conversation = (await runtime.conversation(back.id, context))!;
-				// Decided and reported in the commit that ends the carrier: a replay reports nothing twice.
-				return runtime.commit(async (tx) => {
-					if (leftBehind(sources, task.input, back)) return again(task.state.checkpoint);
+				return endReported(sources, runtime, task.input, context, async (tx) => {
 					// The main agent's stop silences only what its abort ended: an answer that won the race is reported.
 					const stopped = settled.status === "unanswered" && settled.reason === "aborted";
-					const outcome = quiet && stopped ? undefined : await news(tx, to, senderKey(task.input), settled);
-					if (outcome !== undefined)
-						await conversation.admit(tx, delivered(report(to, task.input.name, outcome), back, runtime.now()));
-					return done(null);
-				}, context);
+					return quiet && stopped ? undefined : news(tx, to, senderKey(task.input), settled);
+				});
 			},
 			ask: async (task, runtime, context) => {
 				const { to, author } = task.input;
@@ -249,16 +242,32 @@ async function sender(
 }
 
 /**
- * Whether the main agent's report would go to a version nobody is shown any more, asked in the commit that places it:
- * main moved since `back` was looked up.
+ * Ends a carrier with what `outcome` finds to report (`undefined`: nothing) to whoever sent its message, decided and
+ * reported in the commit that ends it: a replay reports nothing twice. The main agent's goes to the version shown as it
+ * is written: main moved since it was looked up, it is looked up again, here and not in a next invocation, as Durable
+ * faults a task that comes back to the checkpoint it had.
  */
-function leftBehind(sources: SubagentSources, input: CarrierInput, back: { readonly id: ConversationId }): boolean {
-	return input.from === undefined && mainMoved(sources.settings.value, conversationKey(back.id));
-}
-
-/** The phase of `checkpoint` once more, which looks main up again. */
-function again(checkpoint: CarrierState) {
-	return { status: "running" as const, checkpoint };
+async function endReported(
+	sources: SubagentSources,
+	runtime: CarrierRuntime,
+	input: CarrierInput,
+	context: PhaseContext,
+	outcome: (tx: Tx) => Promise<Outcome | undefined>,
+): Promise<void> {
+	for (;;) {
+		const back = await sender(sources, input, context);
+		const conversation = (await runtime.conversation(back.id, context))!;
+		let moved = false;
+		await runtime.commit(async (tx) => {
+			moved = input.from === undefined && mainMoved(sources.settings.value, conversationKey(back.id));
+			if (moved) return undefined;
+			const found = await outcome(tx);
+			if (found !== undefined)
+				await conversation.admit(tx, delivered(report(input.to, input.name, found), back, runtime.now()));
+			return done(null);
+		}, context);
+		if (!moved) return;
+	}
 }
 
 /**
@@ -313,7 +322,7 @@ function notSent(model: { readonly provider: string; readonly model: string }): 
 async function endUnsent(
 	sources: SubagentSources,
 	runtime: CarrierRuntime,
-	{ input, state }: { readonly input: CarrierInput; readonly state: { readonly checkpoint: CarrierState } },
+	input: CarrierInput,
 	outcome: Outcome,
 	context: PhaseContext,
 ): Promise<void> {
@@ -323,13 +332,7 @@ async function endUnsent(
 			() => (waits.archive ? { status: "running", checkpoint: { phase: "archive", outcome } } : done(outcome)),
 			context,
 		);
-	const back = await sender(sources, input, context);
-	const conversation = (await runtime.conversation(back.id, context))!;
-	return runtime.commit(async (tx) => {
-		if (leftBehind(sources, input, back)) return again(state.checkpoint);
-		await conversation.admit(tx, delivered(report(input.to, input.name, outcome), back, runtime.now()));
-		return done(null);
-	}, context);
+	return endReported(sources, runtime, input, context, async () => outcome);
 }
 
 /**

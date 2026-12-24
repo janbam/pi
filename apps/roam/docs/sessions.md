@@ -24,13 +24,17 @@ the session's own hold, never a list and A; loading until it answers: draw the l
 conversation). Never compare a key with the root's
 to ask "is it main"; a "main only" check is the calling conversation's record (`topLevel`, `/v1/worker/harness`).
 
+`setMain` takes the model, the location and the compaction chosen for the conversation it leaves along, in the same
+write: they are the person's choice for the session, whichever version shows.
+
 A move of main leaves a **version nobody is shown**, where a run would work out of everyone's sight. A person's message
 still named to it (a page that hasn't heard of the move, an old version open beside the transcript) is refused in the
 commit that would place it, a chat message too, and comes back into the draft, which is the session's whatever version
 shows. What names no conversation (server code's input) and what subagents tell the main agent follows main at that
 commit. `refuseUnshown` and `mainMoved` (`/v1/worker/harness`) say it for a plugin that places inputs through Durable
 itself. So whoever moves main waits until `SessionSettings.main` says so, then looks once for a run on the conversation
-left: none starts there later, but for the answer to a question asked there. Only a version's first input goes through
+left: none starts there later, but for the answer to a question asked there. Beside the transcript (a `~c/…/~entry/…`
+link) such a version is only to read. Only a version's first input goes through
 before it is main, so a new version can be started before it is shown.
 
 ### The session workspace

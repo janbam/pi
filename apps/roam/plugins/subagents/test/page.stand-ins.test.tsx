@@ -13,6 +13,7 @@ import { afterEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { DESKTOP, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
+import { navigate } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { type SubagentAction, subagentTool } from "../names.ts";
 import { HOSTS, type Host, type SubagentsWorld, subagentsStandIns } from "./subagents-stand-ins.tsx";
@@ -121,6 +122,25 @@ describe("subagents on the page, on stand-ins", () => {
 				),
 			);
 		});
+
+	it("a version of the session that isn't shown opens beside the transcript only to read (the coding app's frame)", async () => {
+		const host = HOSTS[1]!;
+		const { conversations, subagent } = await opened(host, DESKTOP);
+		const reviewer = await subagent("reviewer");
+		const version = await conversations.writes.branch({}, context);
+		await conversations.writes.answer({ text: "Said on the other version.", conversation: version, at: 1 }, context);
+		const at = (conversation: ConversationKey) =>
+			navigate(host.address(`/-/~side/pi.subagents.pane/${conversation}`));
+		at(version);
+		const pane = (conversation: ConversationKey) => `[data-subagents-pane="${conversation}"]`;
+		await waitFor(() => assert.ok(text(pane(version)).includes("Said on the other version.")));
+		at(reviewer);
+		await present(`${pane(reviewer)} [data-composer]`);
+		at(version);
+		await waitFor(() => assert.ok(text(pane(version)).includes("Said on the other version.")));
+		assert.ok(document.querySelector(`${pane(version)} [data-composer]`) === null);
+		await present(`${host.root} [data-composer]`);
+	});
 
 	it("a call's result opens the conversation it resolved in a tab, though a later subagent took its name: a spawn's, a send's (the coding app's frame)", async () => {
 		const host = HOSTS[1]!;

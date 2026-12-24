@@ -351,8 +351,15 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);
 			refuseEnded();
 			const { durable, parts } = opened.value;
+			const now = settings.value;
+			let readyOn = now?.known === true ? now.main : undefined;
 			for (;;) {
 				const key = conversation ?? (await mainNow(context));
+				// Main moved since the agents were ready: what is chosen for it is applied before anything runs on it.
+				if (conversation === undefined && key !== readyOn) {
+					await ready(context);
+					readyOn = key;
+				}
 				const target = await durable.conversation(conversationId(key), context);
 				if (target === undefined) throw invalid("args", `harness: no conversation ${key}`);
 				const placed = await fittedImages(expanded.mentions, target, parts, runtime.value.images, context);

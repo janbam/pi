@@ -583,6 +583,49 @@ describe("choices", () => {
 		assert.deepEqual((await row(agent))?.model, model("main"), "a subagent's model is its own");
 	});
 
+	it("go along when main moves: what was chosen for the one left, never a version's old choices", async () => {
+		const session = await s.session("Robot");
+		const agent = await s.agentOf(session);
+		const [old, other] = [ROOT_CONVERSATION, ids.conversation("7")];
+		const model = (id: string) => ({
+			provider: ids.thing("p", ModelProvider),
+			model: ids.model(id),
+			thinking: "off" as const,
+		});
+		const off = { enabled: false } as const;
+		const at = (folder: string) => ({ machine: ids.thing("m1", Machine), folder: ids.folder(folder) });
+		const setMain = (conversation: ConversationKey) => s.store.setMain({ agentThing: agent, conversation }, context);
+		const choiceOf = async (conversation: ConversationKey) =>
+			(await s.store.settings.ofAgentThing.page({ agentThing: agent }, 10, context)).items.find(
+				(each) => each.conversation === conversation,
+			);
+		await s.store.setModel({ agentThing: agent, conversation: old, model: model("first") }, context);
+		await s.store.setCompaction({ agentThing: agent, conversation: old, compaction: off }, context);
+		await s.store.moveLocation({ agentThing: agent, conversation: old, location: at("/first") }, context);
+		await setMain(other);
+		assert.deepEqual(
+			await choiceOf(other),
+			{ conversation: other, model: model("first"), location: at("/first"), compaction: off },
+			"what was chosen for the one main left",
+		);
+
+		// Changed on the one shown, then back: what the older one had is given up.
+		await s.store.setModel({ agentThing: agent, conversation: other, model: model("second") }, context);
+		await s.store.setCompaction({ agentThing: agent, conversation: other, compaction: null }, context);
+		await s.store.moveLocation({ agentThing: agent, conversation: other, location: at("/second") }, context);
+		await setMain(old);
+		assert.deepEqual(await choiceOf(old), {
+			conversation: old,
+			model: model("second"),
+			location: at("/second"),
+			compaction: null,
+		});
+		assert.deepEqual((await row(agent))?.model, model("second"), "the session's default stays");
+		// Named again, it keeps what it has.
+		await setMain(old);
+		assert.deepEqual((await choiceOf(old))?.model, model("second"));
+	});
+
 	it("drop a conversation's move with null: it follows its owner again", async () => {
 		const session = await s.session("Robot");
 		const agent = await s.agentOf(session);

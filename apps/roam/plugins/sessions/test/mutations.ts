@@ -943,6 +943,22 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the main conversation setMain names",
 	},
 	{
+		rule: "who is main: the session's model goes along with main",
+		file: `${S}/store.ts`,
+		find: 'model: left?.model.kind === "set" ? left.model : session,',
+		replace: "",
+		tests: [`${S}/test/store.test.ts`],
+		fails: "what was chosen for the one main left",
+	},
+	{
+		rule: "who is main: the session's location and compaction go along with main",
+		file: `${S}/store.ts`,
+		find: "location: left?.location ?? UNSET,\n\t\t\t\t\t\t\t\tcompaction: left?.compaction ?? UNSET,",
+		replace: "",
+		tests: [`${S}/test/store.test.ts`],
+		fails: "what was chosen for the one main left",
+	},
+	{
 		rule: "who is main: the reporter follows the main pointer",
 		file: `${S}/reporter.ts`,
 		find: "this.#follow(harness, main, MAIN_NAME);",

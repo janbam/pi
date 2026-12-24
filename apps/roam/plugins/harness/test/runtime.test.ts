@@ -587,11 +587,17 @@ describe("a submit", () => {
 		const sending = harness.submit(undefined, { text: "news", requestId: "news", author: SENDER, mentions }, context);
 		await asked!.promise;
 		await turn();
-		world.settle({ ...SETTINGS, main: conversationKey(other.id) });
+		// Another model is chosen for it: the input must not start on the one its agent had.
+		const key = conversationKey(other.id);
+		const model = { ...SETTINGS.model!, model: ids.model("m2") };
+		world.settle({ ...SETTINGS, main: key, conversations: new Map([[key, { model }]]) });
 		held!.resolve();
 		await holder;
 		const sent = (await durable.submission(await sending, context))!;
-		assert.equal((await sent.status(context)).conversationId, other.id);
+		assert.equal((await sent.wait(context)).conversationId, other.id);
+		const [answer] = (await other.entries({}, 1, undefined, context)).items;
+		const message = answer?.model?.[0];
+		assert.equal(message?.role === "assistant" ? message.model : undefined, "m2");
 	});
 
 	it("as its own entry takes none of the kinds the transcript draws itself", async () => {

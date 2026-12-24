@@ -3774,7 +3774,8 @@ export const AgentKind = sessionsPlugin.thing("agent", {          // "pi.session
     // in the write) moves the session's default too; answers what it wrote
     moveLocation: method(obj({ conversation: opt(ConversationKey), location: LocationInputOrNull }), LocationOrNull),
     setCompaction: method(obj({ conversation: ConversationKey, compaction: CompactionOrNull })),
-    setMain: method(obj({ conversation: ConversationKey }), nul()),                  // "Who is main"
+    // "Who is main"; the model, location and compaction chosen for the one it leaves go along, in the same write
+    setMain: method(obj({ conversation: ConversationKey }), nul()),
     addAgent: method(AddAgentInput, nul()),   // a spawned subagent with its name and first choices, one write (Spawn)
     setTools: method(obj({ conversation: ConversationKey, tools: union([ToolsAllowlist, nul()]) }), nul()),   // Spawn
     archiveAgent: method(obj({ conversation: ConversationKey, archived: bool() }), nul()),
