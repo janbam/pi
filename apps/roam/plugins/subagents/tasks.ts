@@ -256,6 +256,8 @@ async function endReported(
 ): Promise<void> {
 	for (;;) {
 		const back = await sender(sources, input, context);
+		// The model chosen for the session is applied to a version shown just now, before a report starts a run on it.
+		if (input.from === undefined) await sources.harness.value!.ready(context);
 		const conversation = (await runtime.conversation(back.id, context))!;
 		let moved = false;
 		await runtime.commit(async (tx) => {

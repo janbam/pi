@@ -224,7 +224,8 @@ async function sources() {
 
 /**
  * A stand-in for the worker's settings `from`, whose main conversation becomes `to` between a look at them (a watch) and
- * the commit that asks once more (`value`): what a switch of versions does by chance.
+ * the commit that asks once more (`value`): what a switch of versions does by chance. `readied`: the main conversation at
+ * each wait for the harness to have the settings applied.
  */
 function movingMain(from: KnownSettings, to: ConversationKey) {
 	let shown = from;
@@ -236,8 +237,12 @@ function movingMain(from: KnownSettings, to: ConversationKey) {
 		},
 		watch: async () => ({ value: shown, stop: async () => {} }),
 	};
+	const readied: ConversationKey[] = [];
+	const ready = async () => void readied.push(shown.main);
 	return {
 		settings: settings as never,
+		harness: { value: { ready } } as never,
+		readied,
 		to: (key: ConversationKey) => {
 			target = key;
 		},
@@ -1187,8 +1192,11 @@ describe("reports, the edges", () => {
 		const open = await h.harness(context);
 		const branch = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
 		const real = await sources();
-		const { settings } = movingMain(real.settings.value as KnownSettings, conversationKey(branch.id));
-		const moving = { ...real, settings } as never;
+		const { settings, harness, readied } = movingMain(
+			real.settings.value as KnownSettings,
+			conversationKey(branch.id),
+		);
+		const moving = { ...real, settings, harness } as never;
 		const admitted: ConversationId[] = [];
 		const tool = toolOf("send", open.objects!, moving, carrier(moving));
 		const api = {
@@ -1200,12 +1208,13 @@ describe("reports, the edges", () => {
 		};
 		await tool.execute({ to: "main", message: "On my way" } as never, api as never, context);
 		assert.deepEqual(admitted, [branch.id]);
+		assert.equal(readied.at(-1), conversationKey(branch.id), "the model chosen applied there first");
 	});
 
 	it("a subagent's report goes to the version shown when it is written, never to the one just left nor nowhere", async () => {
 		// Through Durable's scheduler, which faults a task that comes back without progress; the settings a stand-in.
 		const moving = movingMain(SETTINGS, ids.conversation("2"));
-		const Carrier = carrier({ settings: moving.settings, harness: undefined as never, given: undefined as never });
+		const Carrier = carrier({ settings: moving.settings, harness: moving.harness, given: undefined as never });
 		const facet = defineFacet((_host, self) =>
 			self.contribute(HarnessPlugins, [defineExtension({ name: "test.carrier", tasks: [Carrier] })]),
 		);
@@ -1239,6 +1248,7 @@ describe("reports, the edges", () => {
 				return items.filter((entry) => inputAuthor(entry)?.kind === "subagent").length;
 			};
 			assert.equal(await reports(shown.id), 1);
+			assert.equal(moving.readied.at(-1), conversationKey(shown.id), "the model chosen applied there first");
 			assert.equal(await reports(ROOT_CONVERSATION_ID), 0);
 		} finally {
 			await world.close(context);

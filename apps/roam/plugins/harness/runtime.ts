@@ -348,11 +348,12 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			const deadline = epochPlus(epochNow(), READY_MS);
 			await ready(context);
 			refuseEnded();
+			// Whose choices are applied now: main may move while the mentions are read.
+			const now = settings.value;
+			let readyOn = now?.known === true ? now.main : undefined;
 			const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);
 			refuseEnded();
 			const { durable, parts } = opened.value;
-			const now = settings.value;
-			let readyOn = now?.known === true ? now.main : undefined;
 			for (;;) {
 				const key = conversation ?? (await mainNow(context));
 				// Main moved since the agents were ready: what is chosen for it is applied before anything runs on it.

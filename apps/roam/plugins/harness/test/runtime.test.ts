@@ -600,6 +600,31 @@ describe("a submit", () => {
 		assert.equal(message?.role === "assistant" ? message.model : undefined, "m2");
 	});
 
+	it("runs an input that names no conversation on the model chosen, also when main moves while its mentions are read", async () => {
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+		});
+		const harness = await world.harness(context);
+		const { durable } = harness;
+		FAUX.setResponses([fauxAssistantMessage("answered")]);
+		const other = await durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		const key = conversationKey(other.id);
+		const model = { ...SETTINGS.model!, model: ids.model("m2") };
+		const mentions = async () => {
+			world!.settle({ ...SETTINGS, main: key, conversations: new Map([[key, { model }]]) });
+			return { text: "news", mentions: [] };
+		};
+		const id = await harness.submit(
+			undefined,
+			{ text: "news", requestId: "news", author: SENDER, mentions },
+			context,
+		);
+		await (await durable.submission(id, context))!.wait(context);
+		const message = (await other.entries({}, 1, undefined, context)).items[0]?.model?.[0];
+		assert.equal(message?.role === "assistant" ? message.model : undefined, "m2");
+	});
+
 	it("as its own entry takes none of the kinds the transcript draws itself", async () => {
 		world = await harnessWorld(context, {
 			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),

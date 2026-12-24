@@ -1192,9 +1192,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1496: a send's mentions are expanded after the one readiness, never before the holding",
 		file: `${H}/runtime.ts`,
-		find: "await ready(context);\n\t\t\trefuseEnded();\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
+		find: "await ready(context);\n\t\t\trefuseEnded();\n\t\t\t// Whose choices are applied now: main may move while the mentions are read.\n\t\t\tconst now = settings.value;\n\t\t\tlet readyOn = now?.known === true ? now.main : undefined;\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
 		replace:
-			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context);\n\t\t\trefuseEnded();",
+			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context);\n\t\t\trefuseEnded();\n\t\t\t// Whose choices are applied now: main may move while the mentions are read.\n\t\t\tconst now = settings.value;\n\t\t\tlet readyOn = now?.known === true ? now.main : undefined;",
 		tests: RUNTIME,
 		fails: "not before the holding came",
 	},
