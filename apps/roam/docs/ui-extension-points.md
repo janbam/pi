@@ -128,6 +128,7 @@ Rules: [page.md](page.md) "Phone and desktop" (panes); target-api §21 "The pane
 | Name | What | Kind |
 | --- | --- | --- |
 | `AnswerFoot { answer, time, quote, arrived, copy, quoteButton, timeNode, BuiltIn }` | the whole row under a finished answer, its spacing under the text included: the data (`answer.key`, `answer.markdown`, `time.dateTime`, `time.label`, `quote()`), the built-in pieces (`copy`, `quoteButton`, `timeNode`) and the built-in row | token |
+| `MessageActions { session, conversation, entry }` | what one may do with a sent message, whoever sent it: the committed message; a `Message.Actions` stands beside its bubble, a `Message.Footer` under it; the built-in draws nothing | token |
 | `ComposerFooterView { pickers, location, figures, BuiltIn }` | the session composer's footer row: the model pickers, where the conversation works (the computer icon), the figures; `<BuiltIn {...props} location={null} />` drops the icon | token |
 | `Transcript`, `SessionComposer`, `Composer`, `AttachDrop`, `TranscriptColumn`, `TranscriptDock`, `WorkingMark`, `SenderLine`, `PathChip`, `ThingItem`, `MessageMention`, `SessionCommands` | the transcript's parts, each swapped alone | token |
 | `TranscriptEntryLink { session, conversation, entry, children }` | One provider serves the whole page. Replace Coding's default with `componentOf(TranscriptEntryLink, MyLink, { replaces: true })`. Return `children(href)` synchronously for every visible committed entry, using the IDs without fetching data. Callers check `useComponent(TranscriptEntryLink)` before offering actions that require links. | token |
@@ -135,6 +136,7 @@ Rules: [page.md](page.md) "Phone and desktop" (panes); target-api §21 "The pane
 | `toolCard(self, tool, card)` (`ToolCards`) | a tool call's card | registry |
 | `SessionParts`: `{ slot: "header", part, component }`, `sidePart({ token, title, icon, component, … })` | an item of a session frame's header; a view of a session's area ("+" menu, `useSessionSide().open`) | registry |
 | `composerPart(self, part)` (`ComposerParts`) | the composer's parts by `slot`: `controls` (beside Send), `footer` (the row below the field), `below` (chips under the frame), `suggestions` (a trigger's list: mentions or text), `attach` (how files attach) | registry |
+| `useRevealEntry()` | brings a message into view in its conversation's transcript, now or once the session shows that conversation, with no address and no Back step: for a control that changes which conversation shows. `TranscriptEntryLink` is the link to one | hook |
 | `useSessionSide()`, `useOpenConversation()` | the session's area around the caller (open a view); open a subagent's conversation | hook |
 | `SessionMark`, `SessionLocation`, `LocationPicker`, `FirstLogin`, … | a session's status mark; where it works; the folder picker | token |
 | `ConversationPicker { session, value, onPick }` | a side pane's choice of the conversation it shows (the Files and Changes panes); nothing without subagents | token |

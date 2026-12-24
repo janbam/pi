@@ -13,7 +13,7 @@ import { isRequestReply } from "../live-store.ts";
 import { SendersContext, SOMEONE, senderOf } from "../senders.ts";
 import { useTranscript } from "../transcript-context.ts";
 import { Images } from "./images.tsx";
-import { UserMessage, UserRow } from "./user-row.tsx";
+import { SentActions, UserMessage, UserRow } from "./user-row.tsx";
 
 /** An entry of another plugin's kind. */
 export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; readonly expand?: object | undefined }) {
@@ -29,6 +29,7 @@ export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; reado
 			<div data-transcript-entry={entry.kind}>
 				<UserMessage
 					body={<DrawnBody committed={entry} data={drawn.data} kind={entry.kind} Render={Render} />}
+					sentActions={<SentActions entry={entry} />}
 					sender={senderOf(drawn.author, senders)}
 					sentAt={sentAtOf(entry)}
 					text=""

@@ -24,6 +24,7 @@ import type { StandInAnswers } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
 import type { ConversationTick } from "../../../test/conversation-stand-in.ts";
 import answerFootReplaced from "../../../test/plugins/transcript-answer-foot-replaced/web.tsx";
+import messageActions from "../../../test/plugins/transcript-message-actions/web.tsx";
 import type { ProbeWrites } from "../../../test/plugins/transcript-probe/writes.ts";
 import {
 	party,
@@ -435,6 +436,44 @@ describe("the transcript on page stand-ins", () => {
 			"Copy, then the time, no Quote",
 		);
 		assert.ok(document.querySelector("[data-transcript-answer-foot]") === null, "the built-in foot replaced");
+		assert.deepEqual(w.page.errors, []);
+	});
+
+	it("draws a plugin's actions at each sent message, whoever sent it and however it is drawn, never at a queued one or an answer", async () => {
+		w = await transcriptWorld(
+			{
+				sessions: [{ session: deploy, name: "Deploy fix" }],
+				query: `?session=${deploy}`,
+				facets: [{ name: "transcript-message-actions", facet: messageActions }],
+			},
+			context,
+		);
+		await probe().say({ from: READER, text: "Fix the build" }, context);
+		await probe().say(
+			{ from: { kind: "agent", session: ids.session("release"), name: "Release" }, text: "It broke on main" },
+			context,
+		);
+		await probe().drawn({ from: READER, note: "page", text: "A page's send", queued: false }, context);
+		await probe().stream({ text: "On it.", deltas: 1 }, context);
+		await probe().busy({ on: true }, context);
+		await probe().queue({ from: READER, text: "And the docs" }, context);
+		w.show();
+		await w.page.screen.findByText("And the docs");
+		const entries = (
+			await (await w.conversations.get(deploy)!.harness.root(context)).entries({}, 50, undefined, context)
+		).items
+			.filter(({ model }) => model?.[0]?.role === "user")
+			.map(({ id }) => `${deploy}/1/${id}`)
+			.reverse();
+		assert.equal(entries.length, 3);
+		await waitFor(() =>
+			assert.deepEqual(
+				[...document.querySelectorAll<HTMLElement>("[data-transcript-user] > [data-test-message-actions]")].map(
+					(actions) => actions.dataset.testMessageActions,
+				),
+				entries,
+			),
+		);
 		assert.deepEqual(w.page.errors, []);
 	});
 

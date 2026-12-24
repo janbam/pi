@@ -11,7 +11,7 @@ import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { Fragment, type ReactNode, use, useCallback, useMemo } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
 import { imagesOf, type ShownMention, saidOf, sentAtOf, textOf } from "../content.ts";
-import { SenderLine } from "../contract.web.ts";
+import { MessageActions, SenderLine } from "../contract.web.ts";
 import { MentionChipView } from "../mention-chip.tsx";
 import { useMessageLabels } from "../message-labels.ts";
 import { useMessageTime } from "../message-time.ts";
@@ -33,6 +33,7 @@ export function UserRow({ entry, expand }: { readonly entry: EntryRecord; readon
 	return (
 		<UserMessage
 			expand={expand}
+			sentActions={<SentActions entry={entry} />}
 			footer={entry.kind === ChatEntry.kind ? labels.chat : undefined}
 			sender={sender}
 			text={textOf(content)}
@@ -44,6 +45,13 @@ export function UserRow({ entry, expand }: { readonly entry: EntryRecord; readon
 			agentOutput={sender.kind === "subagent" && !(author?.kind === "conversation" && author.main === true)}
 		/>
 	);
+}
+
+/** The actions of committed message `entry` (`MessageActions`); none for a row outside a transcript, which has no session. */
+export function SentActions({ entry }: { readonly entry: EntryRecord }) {
+	const shown = use(TranscriptContext);
+	if (shown === undefined) return null;
+	return <MessageActions conversation={shown.conversation} entry={entry} session={shown.session} />;
 }
 
 /** Something the reader may do with a message (a queued one's Edit and Cancel). */
@@ -61,7 +69,8 @@ export type MessageAction = {
  * its pictures, its text (as Markdown, cut at about four lines, when it is another agent's output: `agentOutput`; a
  * drawn input's `body` in its place), its time (`sentAt`; none for a queued one, which is faded), or in its place an
  * optional `note` (a queued run's), and under it a footer line: its `actions` (a queued one's Edit and Cancel),
- * small dimmed icons as under an answer, at every width, then an optional footer note (a chat's, a send's state).
+ * small dimmed icons as under an answer, at every width, then an optional footer note (a chat's, a send's state); and
+ * a sent one's own actions (`sentActions`).
  */
 export function UserMessage(props: {
 	readonly sender: Sender;
@@ -75,6 +84,8 @@ export function UserMessage(props: {
 	/** A note in the bubble where a sent message's time goes (a queued run's "Queued (steer)"). */
 	readonly note?: string | undefined;
 	readonly actions?: readonly MessageAction[] | undefined;
+	/** What plugins let one do with a sent message (`SentActions`). */
+	readonly sentActions?: ReactNode;
 	readonly agentOutput?: boolean;
 	/** The visit asking to show this message's full text. */
 	readonly expand?: object | undefined;
@@ -170,6 +181,7 @@ export function UserMessage(props: {
 					{props.footer}
 				</Message.Footer>
 			)}
+			{props.sentActions}
 		</Message.Root>
 	);
 }
