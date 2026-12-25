@@ -1,8 +1,8 @@
 // The server-local index contract. Raw candidates are never served to a person or a worker.
 
-import { arr, int, method, obj, QUERY_MAX, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, int, method, obj, QUERY_MAX, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { HistoryMatches, HistoryQueryFields, MatchFields } from "./contract.ts";
+import { HistoryMatches, HistoryQueryFields, MatchFields, WindowMessage, WindowQuery } from "./contract.ts";
 import { AvailableBookmark, BatchFields, TrimFields } from "./own.ts";
 import { searchPlugin } from "./plugin.ts";
 
@@ -38,6 +38,12 @@ const HistoryQuery = obj({ session: SessionId, ...HistoryQueryFields });
 /** A bounded history search of the session and conversation chosen by the worker. */
 export type HistoryQuery = Static<typeof HistoryQuery>;
 
+/** An unfiltered chronological page of one session's indexed messages. Access checks happen before exposing it. */
+export const WindowPage = obj({ messages: arr(WindowMessage, { max: 100 }), more: bool() });
+
+/** An unfiltered chronological page of one session's indexed messages. */
+export type WindowPage = Static<typeof WindowPage>;
+
 /** The Pi's derived transcript index. Only the search facet's server code holds it. */
 export const SearchIndex = searchPlugin.local("index", {
 	version: 1,
@@ -59,5 +65,7 @@ export const SearchIndex = searchPlugin.local("index", {
 		visibleMatches: method(VisibleMatchQuery, arr(Candidate)),
 		/** Ranks earlier matches in one conversation and reports its acknowledged scan bound. */
 		history: method(HistoryQuery, HistoryMatches),
+		/** Reads a chronological window of indexed messages in one session for server-side access-checked reads. */
+		window: method(WindowQuery, WindowPage),
 	},
 });

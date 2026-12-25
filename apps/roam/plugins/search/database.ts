@@ -6,10 +6,10 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { invalid, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import type { HistoryMatches } from "./contract.ts";
+import type { HistoryMatches, WindowMessage, WindowQuery } from "./contract.ts";
 import { historyMatch } from "./history-query.ts";
 import { messageMatch } from "./message-query.ts";
-import type { Batch, Candidate, HistoryQuery, MatchQuery, Trim, VisibleMatchQuery } from "./own.server.ts";
+import type { Batch, Candidate, HistoryQuery, MatchQuery, Trim, VisibleMatchQuery, WindowPage } from "./own.server.ts";
 import type { Bookmark } from "./own.ts";
 
 type OpenPhase = "startup" | "running";
@@ -137,6 +137,32 @@ export class SearchDatabase {
 		// These columns come from the strict messages table and the bounded SQLite snippet, as in matches().
 		const hits = rows.slice(0, limit) as unknown as HistoryMatches["hits"];
 		return { hits, more: rows.length > limit, indexedThrough };
+	}
+
+	/** Reads the newest indexed messages below `before` in chronological order, using the `(session, entry)` index. */
+	window({ session, conversation, before, limit }: WindowQuery): WindowPage {
+		const upper = before ?? Number.MAX_SAFE_INTEGER;
+		// Fetch one extra row to report whether older messages remain without a second COUNT query.
+		const rows =
+			conversation === undefined
+				? this.#database
+						.prepare(
+							`SELECT conversation, entry, role, messageAt, text FROM messages
+							WHERE session = ? AND entry < ?
+							ORDER BY entry DESC LIMIT ?`,
+						)
+						.all(session, upper, limit + 1)
+				: this.#database
+						.prepare(
+							`SELECT conversation, entry, role, messageAt, text FROM messages
+							WHERE session = ? AND conversation = ? AND entry < ?
+							ORDER BY entry DESC LIMIT ?`,
+						)
+						.all(session, conversation, upper, limit + 1);
+		const more = rows.length > limit;
+		// Reverse back into chronological order so callers read a natural transcript slice.
+		const messages = rows.slice(0, limit).reverse() as unknown as WindowMessage[];
+		return { messages, more };
 	}
 
 	/** Purges the session and fences every conversation, including ones whose first batch hasn't arrived. */

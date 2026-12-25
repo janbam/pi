@@ -7,6 +7,7 @@ import {
 	constant,
 	deny,
 	type FacetHost,
+	forbidden,
 	isChordError,
 	Locate,
 	NOT_ASKED,
@@ -17,16 +18,26 @@ import {
 	type ThingId,
 } from "@earendil-works/pi-roam/v1";
 import { SessionAccess } from "@earendil-works/pi-roam/v1/server";
-import { type SearchHit, type SearchPlace, type SearchQuery, SessionSearch } from "./contract.ts";
+import {
+	type SearchHit,
+	type SearchPlace,
+	type SearchQuery,
+	SessionSearch,
+	type WindowQuery,
+	type WindowResult,
+} from "./contract.ts";
 import { SearchIndex } from "./own.server.ts";
 
-/** Serves transcript search to a person; no method takes a caller or session filter from the wire. */
+/** Serves transcript search and zero-wake window reads to a person; no method takes a caller from the wire. */
 export function serveSessionSearch(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(
 		SessionSearch,
 		(_params, _principal, { person }, self) => {
 			const index = self.get(SearchIndex, {});
-			return { search: (args, ctx) => search(index, person, args, ctx) };
+			return {
+				search: (args, ctx) => search(index, person, args, ctx),
+				window: (args, ctx) => window(index, person, args, ctx),
+			};
 		},
 		{
 			admit: (_params, principal) =>
@@ -66,6 +77,22 @@ async function search(
 		for (const session of sessions) if (!current.has(session)) visible.delete(session);
 	}
 	return [];
+}
+
+/** Reads an indexed message window for `person` under live read access, without waking the session worker. */
+async function window(
+	index: Reference<typeof SearchIndex>,
+	person: PersonId,
+	query: WindowQuery,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<WindowResult> {
+	// Refuse before touching the index so unauthorized callers never trigger index reads.
+	if (!(await mayReadLive(person, query.session, ctx))) throw forbidden("search: no read access to this session");
+	const page = await index.window(query, ctx);
+	// Re-check live access after the read so a concurrent revocation never leaks indexed messages.
+	const place = await searchPlace(person, query.session, ctx);
+	if (place === null) throw forbidden("search: no read access to this session");
+	return { ...page, place };
 }
 
 async function mayReadLive(person: PersonId, session: SessionId, ctx: Ctx<PiRoamPrincipal>): Promise<boolean> {

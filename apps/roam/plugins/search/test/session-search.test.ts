@@ -112,6 +112,43 @@ it("reads current metadata and revokes transcript access on the same search hold
 	}
 });
 
+it("reads full indexed message windows without waking a worker and refuses inaccessible sessions", async () => {
+	const reader = await person(t, { name: "Reader" }, context);
+	const visible = await session("Windowed", store.pi, false);
+	const hidden = await session("Hidden", store.pi, false);
+	const agent = await agentOf(visible);
+	await role(visible, reader, "viewer", agent);
+	const longText = `prefix ${"x".repeat(400)} suffix`;
+	await index(visible, 3, longText, 50);
+	await index(hidden, 2, "secret", 50);
+
+	const client = await t.client(reader, context);
+	try {
+		const search = await client.get(SessionSearch, {}, context);
+		const page = await search.window({ session: visible, limit: 2 }, context);
+		assert.equal(page.more, true);
+		assert.equal(page.place.title, "Windowed");
+		assert.deepEqual(
+			page.messages.map(({ entry, text }) => [entry, text]),
+			[
+				[2, longText],
+				[3, longText],
+			],
+		);
+		const older = await search.window({ session: visible, before: ids.entry(2), limit: 5 }, context);
+		assert.equal(older.more, false);
+		assert.deepEqual(
+			older.messages.map(({ entry }) => entry),
+			[1],
+		);
+		await refused(search.window({ session: hidden, limit: 5 }, context), "forbidden");
+		await role(visible, reader, "none", agent);
+		await refused(search.window({ session: visible, limit: 5 }, context), "forbidden");
+	} finally {
+		await client.close(context);
+	}
+});
+
 it("refuses a session worker's search hold", async () => {
 	const workspace = await session("Worker's session", store.pi);
 	await t.host.root(
