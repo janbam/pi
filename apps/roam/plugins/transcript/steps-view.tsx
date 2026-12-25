@@ -31,7 +31,7 @@ import { KnownMentionsContext } from "./answer-chips.tsx";
 import { CallParts, DescriptionWords, OUTPUT_PART, StepEnd } from "./call-parts.tsx";
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
 import { CallIcon, CallWords, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords, useFailureWord } from "./call-words.tsx";
-import { callFailed, cardCallOf, toolCallOf } from "./cards.ts";
+import { callFailed, callLabel, cardCallOf, toolCallOf } from "./cards.ts";
 import { sharedRows } from "./committed-rows.ts";
 import { answerOf, entryTime } from "./content.ts";
 import type { CardCall, SidePartProps, StepsSpot, ToolCall, ToolCard, ToolDiagnostic } from "./contract.web.ts";
@@ -399,13 +399,14 @@ function CallItem(props: {
 	const failure = useFailureWord(call.status, call.status === "error" ? card?.failure?.(tool) : undefined);
 	const input = stepInput(card, tool);
 	const output = stepOutput(card, tool);
-	// Its card's, else why it failed, else its input's first line when that is the tool's own (arguments as JSON say
-	// nothing in a line).
+	// Its card's, else why it failed, else its input's first line when that is the tool's own and the title doesn't
+	// already show inline code (arguments as JSON say nothing in a line, and repeating a script's preview duplicates
+	// the title).
 	const description =
 		card?.description?.(tool) ??
 		(failed && output !== null
 			? firstLine(output.code)
-			: input === null || card?.input === undefined
+			: input === null || card?.input === undefined || callLabel(card, call)?.language !== undefined
 				? undefined
 				: firstLine(input.code));
 	const { detail: Detail } = card ?? {};

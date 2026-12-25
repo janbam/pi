@@ -4,14 +4,19 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { collectedByKey, BACKGROUND_CONTEXT as context, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
+import { CODEMODE_TOOL } from "../cards.ts";
+import { codemodeWords } from "../codemode-card.ts";
+import { type ToolCardEntry, ToolCards, toolCard } from "../contract.web.ts";
 import { LiveStore } from "../live-store.ts";
+import { messages } from "../messages.ts";
 import { CallRow } from "../rows/call-row.tsx";
 import { ResultsRow } from "../rows/results-row.tsx";
+import { StepRow } from "../rows/step-row.tsx";
 import type { CallRef, ResultRef } from "../rows.ts";
 import { TranscriptContext, type TranscriptShared, useLiveSlice } from "../transcript-context.ts";
 
@@ -131,6 +136,77 @@ describe("a settled call", () => {
 				followed.filter((key) => key.startsWith("slot:") || key.startsWith("nested:")),
 				[],
 			);
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+
+	it("renders a collapsed script step row with its JavaScript preview colored on one line", async () => {
+		const { live } = liveStore();
+		const shared = {
+			model: { live },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+		} as unknown as TranscriptShared;
+		const result = {
+			id: 1,
+			conversationId: 1,
+			kind: "pi.tool-result",
+			model: [
+				{
+					role: "toolResult",
+					toolCallId: "script1",
+					content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n\nok" }],
+					isError: false,
+				},
+			],
+		} as unknown as EntryRecord;
+		const scriptCall: CallRef = {
+			kind: "call",
+			toolCall: "script1",
+			name: CODEMODE_TOOL,
+			args: { code: '// @options: {"timeout_ms": 5000}\n\n// Inspect\n  const data = await fetch(url);' },
+			entry: result,
+			result,
+		};
+		const facet = defineFacet((host, self) => {
+			host.serve(ToolCards, {
+				compose: (table, { report }) => collectedByKey<ToolCardEntry>(table, (each) => each.tool, report),
+			});
+			toolCard(self, CODEMODE_TOOL, codemodeWords);
+			self.contribute(Translations, messages.translations);
+		});
+		const page = await pageStandIns({ facets: [{ name: "codemode-probe", facet }] }, context);
+		Element.prototype.getAnimations = () => [];
+		try {
+			page.render(
+				<TranscriptContext value={shared}>
+					<StepRow call={scriptCall} />
+				</TranscriptContext>,
+			);
+			const row = await waitFor(() => {
+				const found = document.querySelector<HTMLElement>('[data-transcript-step-row="codemode"]');
+				assert.ok(found !== null);
+				return found;
+			});
+			await waitFor(() => {
+				const spans = [...row.querySelectorAll<HTMLElement>("code span[style]")];
+				assert.ok(
+					spans.some(
+						(span) =>
+							span.textContent === "// Inspect" &&
+							span.style.color.includes("--semantic-color-text-code-comment"),
+					),
+				);
+				assert.ok(
+					spans.some(
+						(span) =>
+							span.textContent === "const" && span.style.color.includes("--semantic-color-text-code-keyword"),
+					),
+				);
+			});
+			assert.equal(row.textContent, "Ran // Inspect const data = await fetch(url);");
 			assert.deepEqual(page.errors, []);
 		} finally {
 			await page.close(context);

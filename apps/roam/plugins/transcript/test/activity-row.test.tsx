@@ -5,14 +5,17 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { collectedByKey, BACKGROUND_CONTEXT as context, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { useState } from "react";
-import { type SessionSide, SessionSideProvider } from "../contract.web.ts";
+import { CODEMODE_TOOL } from "../cards.ts";
+import { codemodeWords } from "../codemode-card.ts";
+import { type SessionSide, SessionSideProvider, type ToolCardEntry, ToolCards, toolCard } from "../contract.web.ts";
 import { LiveStore } from "../live-store.ts";
+import { messages } from "../messages.ts";
 import { ActivityRow, NO_STEPS } from "../rows/activity-row.tsx";
 import type { CallRef, Step } from "../rows.ts";
 import { useRunShown, useShowRun } from "../steps-shown.ts";
@@ -197,6 +200,66 @@ describe("a run's line", () => {
 			await page.user.click(document.querySelector("[data-marked]")!);
 			await waitFor(() => assert.ok(document.querySelector('[data-marked="false true"]') !== null));
 			assert.deepEqual([...page.rendered("ActivityRow")].sort(), ["0", "1"], "the line left and the line shown");
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+
+	it("a streaming script shows Running a script until code arrives, then colors it and skips re-renders past the cap", async () => {
+		const { live, flush } = liveStore();
+		const stream = (args: Record<string, unknown>) =>
+			docs([{ type: "toolCall", id: "s1", name: CODEMODE_TOOL, arguments: args }]);
+		live.set(stream({}));
+		flush();
+		const shared = {
+			model: { live },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+		} as unknown as TranscriptShared;
+		const facet = defineFacet((host, self) => {
+			host.serve(ToolCards, {
+				compose: (table, { report }) => collectedByKey<ToolCardEntry>(table, (each) => each.tool, report),
+			});
+			toolCard(self, CODEMODE_TOOL, codemodeWords);
+			self.contribute(Translations, messages.translations);
+		});
+		const page = await pageStandIns({ facets: [{ name: "codemode-probe", facet }] }, context);
+		try {
+			page.render(
+				<TranscriptContext value={shared}>
+					<ActivityRow line="activity" steps={NO_STEPS} state="going" after={false} answeredAt={undefined} />
+				</TranscriptContext>,
+			);
+			const current = () => document.querySelector("[data-transcript-activity] [data-current]");
+			await waitFor(() => assert.equal(current()?.textContent, "Running a script"));
+
+			// Pragma alone keeps the generic running label until real code follows it.
+			live.set(stream({ code: '// @options: {"timeout_ms": 5000}\n' }));
+			flush();
+			await waitFor(() => assert.equal(current()?.textContent, "Running a script"));
+
+			// Once code arrives, the row flattens and highlights it.
+			const head = `const label = "${"x".repeat(260)}";\n`;
+			live.set(stream({ code: `// @options: {"timeout_ms": 5000}\n${head}` }));
+			flush();
+			await waitFor(() => {
+				const spans = [...(current()?.querySelectorAll<HTMLElement>("code span[style]") ?? [])];
+				assert.ok(
+					spans.some(
+						(span) =>
+							span.textContent === "const" && span.style.color.includes("--semantic-color-text-code-keyword"),
+					),
+				);
+			});
+			assert.ok(current()?.textContent?.startsWith("Running const label = "));
+
+			// Additional tokens past the 240-char preview cap leave ColoredCode untouched.
+			page.rendered("ColoredCode");
+			live.set(stream({ code: `// @options: {"timeout_ms": 5000}\n${head}const tail = 1;` }));
+			flush();
+			await waitFor(() => assert.ok(page.rendered("StreamingCallWords").length >= 1));
+			assert.deepEqual(page.rendered("ColoredCode"), [], "preview unchanged past cap");
 			assert.deepEqual(page.errors, []);
 		} finally {
 			await page.close(context);

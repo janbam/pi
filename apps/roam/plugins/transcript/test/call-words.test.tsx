@@ -104,4 +104,53 @@ describe("a call's words", () => {
 		assert.equal(probed.querySelector("bdi")?.textContent, "pushups");
 		assert.match(probed.textContent ?? "", /^Probed pushups, 3 calls$/);
 	});
+
+	it("colors multi-line code per line before flattening so a // comment does not swallow following code", async () => {
+		const snippet = "// Check status\nconst ok = true;";
+		const label: Label = {
+			kind: "script",
+			verb: messages.message("ran", snippet),
+			object: snippet,
+			language: "javascript",
+		};
+		const english = await drawn(label);
+		await waitFor(() => {
+			const spans = [...english.querySelectorAll<HTMLElement>("code span[style]")];
+			assert.ok(
+				spans.some(
+					(span) =>
+						span.textContent === "// Check status" &&
+						span.style.color.includes("--semantic-color-text-code-comment"),
+				),
+				"comment colored as comment",
+			);
+			assert.ok(
+				spans.some(
+					(span) =>
+						span.textContent === "const" && span.style.color.includes("--semantic-color-text-code-keyword"),
+				),
+				"following line colored as code, not swallowed by comment",
+			);
+		});
+		assert.equal(english.textContent, "Ran // Check status const ok = true;");
+		assert.equal(english.querySelector("code")?.textContent, "// Check status const ok = true;");
+
+		await page?.close(context);
+		page = undefined;
+		const japanese = await drawn(label, "ja");
+		await waitFor(() => assert.ok(japanese.querySelector("code span[style]") !== null));
+		assert.equal(japanese.textContent, "// Check status const ok = true; を実行");
+		assert.equal(japanese.firstElementChild?.tagName, "CODE");
+	});
+
+	it("keeps a script label without language as plain words in bdi", async () => {
+		const plain = await drawn({
+			kind: "script",
+			verb: messages.message("ran", "daily backup"),
+			object: "daily backup",
+		});
+		assert.equal(plain.textContent, "Ran daily backup");
+		assert.equal(plain.querySelector("bdi")?.textContent, "daily backup");
+		assert.ok(plain.querySelector("code") === null);
+	});
 });
