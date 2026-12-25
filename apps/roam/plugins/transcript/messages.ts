@@ -117,6 +117,9 @@ export const messages = transcriptPlugin.messages({
 		statusCancelled: "Canceled",
 		ranScript: "Ran a script",
 		runningScript: "Running a script",
+		// A script call with readable code: places the flattened snippet where the language puts its object.
+		ranScriptCode: (code: string) => `Ran ${code}`,
+		runningScriptCode: (code: string) => `Running ${code}`,
 		questionAsked: "Agent asked a question",
 		questionAsking: "Asking a question",
 		elevationAsked: "Agent asked for Admin",

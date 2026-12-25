@@ -100,6 +100,8 @@ export const catalog = {
 		statusCancelled: "Annulé",
 		ranScript: "Script exécuté",
 		runningScript: "Exécution d’un script",
+		ranScriptCode: (code: string) => `${code} exécuté`,
+		runningScriptCode: (code: string) => `Exécution de ${code}`,
 		questionAsked: "Question posée par l’agent",
 		questionAsking: "Pose d’une question",
 		elevationAsked: "Droits d’administrateur demandés par l’agent",

@@ -99,6 +99,8 @@ export const catalog = {
 		statusCancelled: "キャンセル済み",
 		ranScript: "スクリプトを実行",
 		runningScript: "スクリプトを実行中",
+		ranScriptCode: (code: string) => `${code}を実行`,
+		runningScriptCode: (code: string) => `${code}を実行中`,
 		questionAsked: "エージェントが質問",
 		questionAsking: "質問中",
 		elevationAsked: "エージェントが管理者権限をリクエスト",

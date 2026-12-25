@@ -617,8 +617,8 @@ export type ToolCall = CardCall & {
 };
 
 /**
- * A card's words for a call: what kind of action (its icon), its verb, what it acts on (a command or a search in the code
- * typeface, else words) and a quiet extra after a middle dot ("12 calls").
+ * A card's words for a call: what kind of action (its icon), its verb, what it acts on (a command, a search, or
+ * colored code with `language` in the code typeface, else words) and a quiet extra after a middle dot ("12 calls").
  *
  * The verb is the whole line in the reader's language: a verb message given the object as a parameter places it where
  * its language puts it (`messages.message("cardRan", command)` with `object: command`; English "Ran npm test",
@@ -631,8 +631,13 @@ export type Label = {
 	readonly kind: "command" | "search" | "read" | "edit" | "script" | "agent" | "file" | "tool";
 	/** The line's words; the object among its parameters places it (see `Label`). */
 	readonly verb: MessageData;
-	/** What the call acts on, as its verb's parameter it is: drawn in the code typeface for `command` and `search`. */
+	/**
+	 * What the call acts on, as its verb's parameter it is: drawn in the code typeface for `command`, `search`, or when
+	 * `language` is given (colored in `language` and flattened onto one line).
+	 */
 	readonly object?: string;
+	/** The language `object` is written in (`javascript`, …): drawn as colored inline code on one line. */
+	readonly language?: string;
 	readonly extra?: MessageData;
 };
 

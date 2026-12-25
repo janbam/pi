@@ -114,6 +114,8 @@ export const catalog = {
 		statusCancelled: "已取消",
 		ranScript: "已執行指令碼",
 		runningScript: "正在執行指令碼",
+		ranScriptCode: (code: string) => `已執行 ${code}`,
+		runningScriptCode: (code: string) => `正在執行 ${code}`,
 		questionAsked: "Agent 已提出問題",
 		questionAsking: "正在提出問題",
 		elevationAsked: "Agent 已申請管理員權限",

@@ -6,12 +6,16 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { collectedByKey, BACKGROUND_CONTEXT as context, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
+import { CODEMODE_TOOL } from "../cards.ts";
+import { codemodeWords } from "../codemode-card.ts";
+import { type ToolCardEntry, ToolCards, toolCard } from "../contract.web.ts";
 import { LiveStore } from "../live-store.ts";
+import { messages } from "../messages.ts";
 import { Steps } from "../steps-view.tsx";
 import { TranscriptContext, type TranscriptShared, useLiveSlice } from "../transcript-context.ts";
 
@@ -257,6 +261,106 @@ describe("the steps view's run", () => {
 			await page.user.click(retry);
 			assert.equal(loads, 1);
 			assert.equal(retries, 1);
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+
+	it("shows a script's colored preview in its step title without duplicating it on the second line, keeping errors", async () => {
+		id = 0;
+		const scriptCall = (toolCall: string, code: string) =>
+			entry("pi.assistant", {
+				role: "assistant",
+				content: [{ type: "toolCall", id: toolCall, name: CODEMODE_TOOL, arguments: { code } }],
+				stopReason: "toolUse",
+				timestamp: 1000 + id,
+			});
+		const scriptResult = (toolCall: string, text: string, isError = false) =>
+			entry("pi.tool-result", {
+				role: "toolResult",
+				toolCallId: toolCall,
+				toolName: CODEMODE_TOOL,
+				content: [{ type: "text", text }],
+				isError,
+			});
+		const first = [
+			entry("pi.user", { role: "user", content: "go", timestamp: 1 }),
+			scriptCall("s1", "// Check ports\nconst p = 8080;"),
+			scriptResult("s1", "Script completed\nWall time 0.1 seconds\nOutput:\n\nok"),
+			scriptCall("s2", "const n = 1;\nthrow new Error('boom');"),
+			scriptResult("s2", "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error:\nError: boom", true),
+		];
+		const { live, flush } = liveStore();
+		const conversation = items(first);
+		const shared = {
+			model: { live, subscribe: conversation.subscribe, items: conversation.items, earlier: () => "start" },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+		} as unknown as TranscriptShared;
+		const facet = defineFacet((host, self) => {
+			host.serve(ToolCards, {
+				compose: (table, { report }) => collectedByKey<ToolCardEntry>(table, (each) => each.tool, report),
+			});
+			toolCard(self, CODEMODE_TOOL, codemodeWords);
+			self.contribute(Translations, messages.translations);
+		});
+		const page = await pageStandIns({ facets: [{ name: "codemode-probe", facet }] }, context);
+		try {
+			page.render(
+				<TranscriptContext value={shared}>
+					<Steps spot={{ conversation: ids.conversation("1"), run: "s1" }} />
+				</TranscriptContext>,
+			);
+			const stepLines = (step: string) => [
+				...document.querySelectorAll(`[data-step="${step}"] button > span:first-child > span`),
+			];
+			await waitFor(() => {
+				const spans = [...document.querySelectorAll<HTMLElement>('[data-step="s1"] code span[style]')];
+				assert.ok(
+					spans.some(
+						(span) =>
+							span.textContent === "const" && span.style.color.includes("--semantic-color-text-code-keyword"),
+					),
+				);
+			});
+			// Title alone for a succeeded script (even with a leading comment): no duplicated second line.
+			assert.deepEqual(
+				stepLines("s1").map((el) => el.textContent),
+				["Ran // Check ports const p = 8080;"],
+			);
+			// Failed script keeps its error on the second line beneath the colored preview.
+			assert.deepEqual(
+				stepLines("s2").map((el) => el.textContent),
+				["Ran const n = 1; throw new Error('boom');", "Error: boom"],
+			);
+			// Streaming script with only a leading `@options` pragma shows no second line (never flashes the pragma).
+			live.set({
+				"pi.live": {
+					run: { taskId: 1, inputs: [], turns: 1 },
+					generation: {
+						attempt: 1,
+						message: {
+							timestamp: 2000,
+							content: [
+								{
+									type: "toolCall",
+									id: "s3",
+									name: CODEMODE_TOOL,
+									arguments: { code: '// @options: {"timeout_ms": 5000}\n' },
+								},
+							],
+						},
+					},
+				},
+			});
+			flush();
+			await waitFor(() =>
+				assert.deepEqual(
+					stepLines("s3").map((el) => el.textContent),
+					["Running a script"],
+				),
+			);
 			assert.deepEqual(page.errors, []);
 		} finally {
 			await page.close(context);

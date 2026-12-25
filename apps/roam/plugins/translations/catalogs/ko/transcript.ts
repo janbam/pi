@@ -100,6 +100,8 @@ export const catalog = {
 		statusCancelled: "취소됨",
 		ranScript: "스크립트 실행 완료",
 		runningScript: "스크립트 실행 중",
+		ranScriptCode: (code: string) => `${code} 실행 완료`,
+		runningScriptCode: (code: string) => `${code} 실행 중`,
 		questionAsked: "질문하기 완료",
 		questionAsking: "질문 중",
 		elevationAsked: "관리자 권한 요청 완료",

@@ -14,10 +14,11 @@ import {
 	SearchIcon,
 	SmartToyIcon,
 	TerminalIcon,
+	useCodeColors,
 	useMessages,
 	useMessageText,
 } from "@earendil-works/pi-roam/v1/web";
-import type { ComponentType } from "react";
+import { type ComponentType, Fragment, memo } from "react";
 import { callLabel, shortArgument } from "./cards.ts";
 import type { CallStatus, CardCall, Label, ToolCard } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -69,11 +70,15 @@ export function CallWords({ card, call }: { readonly card: ToolCard | undefined;
 				{extra}
 			</>
 		);
-	const object = CODE.has(label.kind) ? (
-		<InlineCode variant="plain">{label.object}</InlineCode>
-	) : (
-		<bdi>{label.object}</bdi>
-	);
+	// Color inline code only when the label names a language so third-party `script` cards with plain words stay plain.
+	const object =
+		label.language !== undefined ? (
+			<ColoredCode code={label.object} language={label.language} />
+		) : CODE.has(label.kind) ? (
+			<InlineCode variant="plain">{label.object}</InlineCode>
+		) : (
+			<bdi>{label.object}</bdi>
+		);
 	const placed = placedObject(label.verb, label.object, text);
 	if (placed === undefined)
 		return (
@@ -90,6 +95,49 @@ export function CallWords({ card, call }: { readonly card: ToolCard | undefined;
 			{extra}
 		</>
 	);
+}
+
+/**
+ * An object drawn as inline code colored in `language` on a single line: multi-line `code` is tokenized with its real
+ * line breaks so a `//` comment never swallows the lines after it, then drawn flattened with spaces between lines.
+ * Memoized so a streaming script that has already filled its preview cap reconciles nothing on later tokens.
+ */
+const ColoredCode = memo(function ColoredCode({
+	code,
+	language,
+}: {
+	readonly code: string;
+	readonly language: string;
+}) {
+	const colors = useCodeColors(code, language);
+	// Fall back to flattened plain text until Shiki and the grammar load, or for languages Shiki doesn't color.
+	if (colors.lines.length === 0) return <InlineCode variant="plain">{flattenPlain(code)}</InlineCode>;
+	const shown = colors.lines.filter((line) => line.some((token) => token.content.trim() !== ""));
+	return (
+		<InlineCode variant="plain">
+			{shown.map((line, lineIndex) => (
+				// biome-ignore lint/suspicious/noArrayIndexKey: tokenized lines for one snapshot never reorder.
+				<Fragment key={lineIndex}>
+					{lineIndex > 0 ? " " : null}
+					{line.map((token, tokenIndex) => (
+						// biome-ignore lint/suspicious/noArrayIndexKey: tokens within one line never reorder.
+						<span key={tokenIndex} style={token.color === undefined ? undefined : { color: token.color }}>
+							{token.content}
+						</span>
+					))}
+				</Fragment>
+			))}
+		</InlineCode>
+	);
+});
+
+/** Collapses multi-line code into a single space-separated line for the plain fallback before syntax colors arrive. */
+function flattenPlain(code: string): string {
+	return code
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line !== "")
+		.join(" ");
 }
 
 /** Stands for the object while its verb renders: a private use character, which no message or object writes. */

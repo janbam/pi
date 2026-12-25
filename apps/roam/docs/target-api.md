@@ -7049,12 +7049,13 @@ type NestedCall = CardCall & {
   details?: JsonValue;                  // live details() while its script runs; a settled script keeps none
 };
 
-// kind: its icon; object: a command or a search in the code typeface, else words; extra: quiet, after a middle dot.
+// kind: its icon; object: a command, a search, or colored code with `language` in the code typeface, else words;
+// extra: quiet, after a middle dot.
 // verb: the line's words; a verb given the object as a parameter places it in the reader's language and the object is
 // styled where it stands; a verb not given it is followed by it after a space
 type Label = {
   kind: "command" | "search" | "read" | "edit" | "script" | "agent" | "file" | "tool";
-  verb: MessageData; object?: string; extra?: MessageData;
+  verb: MessageData; object?: string; language?: string; extra?: MessageData;
 };
 type StepCode = { code: string; language?: string };                 // `bash`, `javascript`, `json`: colored
 
@@ -7142,9 +7143,12 @@ type ArrivedCall = { name: string; session: SessionId; args: JsonObject; details
   request, perhaps cut; a script stored without subjects lists none (`null`). The write tool has no result: a written
   file is a step (most writes are scratch work, not what the turn was for), and an answer names the files it means;
   its words name a script's write by its subject's path ("Wrote from-script.txt").
-- **Code mode's card** (the transcript plugin's): "Ran a script" ("Running a script" while it runs), summary "Ran 2
-  scripts", its description why it failed (the first line of code mode's error) for a failed script, else its first line
-  when it is a comment; its input the script (JavaScript); its detail the calls under their count and failures ("4
+- **Code mode's card** (the transcript plugin's): "Ran `<script…>`" ("Running `<script…>`" while it runs), colored as
+  JavaScript and flattened onto one line from a bounded preview of the script (skipping a leading `// @options:` pragma,
+  blank lines and indentation), falling back to "Ran a script" / "Running a script" when no readable code is present;
+  summary "Ran 2 scripts"; its description why it failed (the first line of code mode's error) for a failed script, and
+  none for non-failures (never duplicating the preview or flashing a pragma); its input the script (JavaScript); its
+  detail the calls under their count and failures ("4
   calls, 1 failed"), each a step of its own on one line: its own tool's card's icon and words (the generic words for a
   tool without one) and at the line's end, never cut, a failure's or a stop's word and the time it took ("Read
   secrets.json · Failed"). A call opens to what a call of the run shows: its card's `description` (in the opened part,
