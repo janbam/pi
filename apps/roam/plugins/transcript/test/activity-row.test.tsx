@@ -255,6 +255,7 @@ describe("a run's line", () => {
 			assert.ok(current()?.textContent?.startsWith("Running const label = "));
 
 			// Additional tokens past the 240-char preview cap leave ColoredCode untouched.
+			page.rendered("StreamingCallWords");
 			page.rendered("ColoredCode");
 			live.set(stream({ code: `// @options: {"timeout_ms": 5000}\n${head}const tail = 1;` }));
 			flush();

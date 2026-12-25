@@ -133,9 +133,10 @@ describe("code mode's card's description", () => {
 		};
 		assert.equal(codemodeWords.description!(failed), "Error: boom");
 		const commented: ToolCall = { ...TOOL, args: { kind: "object", value: { code: "// Compare ports\nreturn 1" } } };
-		assert.equal(codemodeWords.description!(commented), undefined);
+		assert.equal(codemodeWords.description!(commented), "");
 		assert.equal(codemodeWords.description!({ ...commented, status: "error", output: "" }), undefined);
-		assert.equal(codemodeWords.description!(TOOL), undefined);
+		assert.equal(codemodeWords.description!({ ...commented, status: "interrupted", output: "" }), undefined);
+		assert.equal(codemodeWords.description!(TOOL), "");
 	});
 });
 

@@ -1,16 +1,16 @@
 // Code mode's card's words (target §18, "Tool cards"): "Ran <script…>" (or "Ran a script" without readable code), its
 // failure description, summary and input.
 
-import { shownOutput } from "./cards.ts";
+import { callFailed, shownOutput } from "./cards.ts";
 import type { CardCall, Label, StepCode, ToolCall, ToolCard } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 
 /** Code mode's card's words, description and input. */
 export const codemodeWords: Pick<ToolCard, "describe" | "running" | "summary" | "description" | "input"> = {
 	describe: (call) => scriptLabel(call, "ranScriptCode", "ranScript"),
-	// Only failures carry a second line in the steps view; the title already shows the beginning of the script, so
-	// repeating a leading comment below it would duplicate the title.
-	description: (call) => (call.status === "error" ? scriptError(call) : undefined),
+	// Only failures carry a second line in the steps view; non-failures return "" (not undefined) so CallItem never
+	// falls back to input's first line (such as a leading `// @options:` pragma while streaming) and duplicates nothing.
+	description: (call) => (callFailed(call.status) ? scriptError(call) : ""),
 	running: (call) => scriptLabel(call, "runningScriptCode", "runningScript"),
 	summary: (count, place) => ({ message: messages.message("ranScripts", count, place), count }),
 	input: (call) => {

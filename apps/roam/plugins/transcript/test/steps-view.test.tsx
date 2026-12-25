@@ -291,7 +291,7 @@ describe("the steps view's run", () => {
 			scriptCall("s2", "const n = 1;\nthrow new Error('boom');"),
 			scriptResult("s2", "Script failed\nWall time 0.1 seconds\nOutput:\n\nScript error:\nError: boom", true),
 		];
-		const { live } = liveStore();
+		const { live, flush } = liveStore();
 		const conversation = items(first);
 		const shared = {
 			model: { live, subscribe: conversation.subscribe, items: conversation.items, earlier: () => "start" },
@@ -333,6 +333,33 @@ describe("the steps view's run", () => {
 			assert.deepEqual(
 				stepLines("s2").map((el) => el.textContent),
 				["Ran const n = 1; throw new Error('boom');", "Error: boom"],
+			);
+			// Streaming script with only a leading `@options` pragma shows no second line (never flashes the pragma).
+			live.set({
+				"pi.live": {
+					run: { taskId: 1, inputs: [], turns: 1 },
+					generation: {
+						attempt: 1,
+						message: {
+							timestamp: 2000,
+							content: [
+								{
+									type: "toolCall",
+									id: "s3",
+									name: CODEMODE_TOOL,
+									arguments: { code: '// @options: {"timeout_ms": 5000}\n' },
+								},
+							],
+						},
+					},
+				},
+			});
+			flush();
+			await waitFor(() =>
+				assert.deepEqual(
+					stepLines("s3").map((el) => el.textContent),
+					["Running a script"],
+				),
 			);
 			assert.deepEqual(page.errors, []);
 		} finally {
