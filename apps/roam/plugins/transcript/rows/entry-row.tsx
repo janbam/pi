@@ -30,6 +30,8 @@ export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; reado
 				<UserMessage
 					body={<DrawnBody committed={entry} data={drawn.data} kind={entry.kind} Render={Render} />}
 					sentActions={<SentActions entry={entry} />}
+					entry={entry.id}
+					author={drawn.author}
 					sender={senderOf(drawn.author, senders)}
 					sentAt={sentAtOf(entry)}
 					text=""
@@ -52,6 +54,7 @@ export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; reado
 			sender={SOMEONE}
 			text={textOf(content)}
 			images={<Images images={imagesOf(content)} />}
+			entry={entry.id}
 			expand={expand}
 		/>
 	);
