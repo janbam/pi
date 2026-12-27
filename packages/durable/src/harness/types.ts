@@ -1064,6 +1064,18 @@ export interface Conversation {
 	watch(context: Context, window?: ConversationWindow): Promise<ConversationWatch>;
 }
 
+/** One queued submission moved by `Harness.transferInbox()`. */
+export type MovedSubmission = {
+	readonly id: SubmissionId;
+	readonly requestId?: string;
+};
+
+/** Result of `Harness.transferInbox()`: the optional `first` submission ID and every moved submission. */
+export type TransferInboxResult = {
+	readonly first?: SubmissionId;
+	readonly moved: readonly MovedSubmission[];
+};
+
 export type ConversationWatch = WatchHandle<ConversationView>;
 
 /** Durable agent harness over one Session. */
@@ -1102,6 +1114,18 @@ export interface Harness extends Session {
 		context: Context,
 		conversationId?: ConversationId,
 	): Promise<"aborted" | "already_placed" | "settled" | "not_found">;
+	/**
+	 * Atomically re-home every queued input (leaving queued writes on `fromId`) onto `toId`, optionally prepending
+	 * `options.first`. Re-homed submissions keep their `SubmissionId`, `requestId`, `trace`, and `notify`; if `toId` is
+	 * idle, runs a final boundary and starts a run on `toId`. Must precede table writes in `tx`. Does not call
+	 * `resume()`.
+	 */
+	transferInbox(
+		tx: Tx,
+		fromId: ConversationId,
+		toId: ConversationId,
+		options?: { readonly first?: InputSubmissionDraft },
+	): Promise<TransferInboxResult>;
 	/**
 	 * Commit the abort mark, signal and join an active run invocation, and schedule the abort invocation. A task whose
 	 * definition cannot take it settles as `orphaned` instead.

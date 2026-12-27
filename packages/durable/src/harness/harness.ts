@@ -72,11 +72,13 @@ import type {
 	HarnessOptions,
 	HarnessSettings,
 	Harness as HarnessType,
+	InputSubmissionDraft,
 	RegistrySnapshot,
 	SettledTask,
 	Submission,
 	SubmissionDraft,
 	ToolRegistration,
+	TransferInboxResult,
 	Wake,
 } from "./types.ts";
 import { addUsageState, UsageDoc, type UsageState } from "./usage.ts";
@@ -377,6 +379,15 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		conversationId?: ConversationId,
 	): Promise<"aborted" | "already_placed" | "settled" | "not_found"> {
 		return this.#submissions.abort(id, context, conversationId);
+	}
+
+	transferInbox(
+		tx: Tx,
+		fromId: ConversationId,
+		toId: ConversationId,
+		options?: { readonly first?: InputSubmissionDraft },
+	): Promise<TransferInboxResult> {
+		return this.#submissions.transferInbox(tx, fromId, toId, options);
 	}
 
 	abortTask(id: TaskId, context: Context): Promise<"marked" | "terminal"> {
