@@ -478,11 +478,12 @@ export class TreeWrites {
 	}
 
 	/** Renames workspace `workspace`'s line, if there is one (a live one: the write's check decides). */
-	async renameWorkspace(tx: Tx, workspace: WorkspaceId, name: string): Promise<null> {
-		if ((await tx.get(this.#t.workspaces, { workspace })) !== undefined) {
-			tx.update(this.#t.workspaces, { workspace }, { name, sort: foldName(name) });
-		}
-		return null;
+	async renameWorkspace(tx: Tx, workspace: WorkspaceId, name: string, was?: string): Promise<boolean> {
+		// Compare under the write lock; the caller reports a mismatch only after the commit's permission check.
+		const line = await tx.get(this.#t.workspaces, { workspace });
+		if (line === undefined || (was !== undefined && line.name !== was)) return false;
+		tx.update(this.#t.workspaces, { workspace }, { name, sort: foldName(name) });
+		return true;
 	}
 
 	/** Sets the view `thing` opens with (`""`: its kind's first), if it exists; no access fact. */

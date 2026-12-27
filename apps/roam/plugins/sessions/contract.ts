@@ -367,15 +367,20 @@ export const ROOT_MAIN = "1" as ConversationKey;
  * conversation's key, what the session's screen shows first, so a page holds its conversation without reading the
  * agent thing first.
  */
+const SummarySchema = obj({
+	run: oneOf("idle", "busy", "failed", "stopped"),
+	reason: opt(str({ max: 200 })),
+	busy: int({ min: 0 }),
+	answeredAt: int<EpochMs>({ min: 0 }),
+	main: ConversationKey,
+	description: opt(str({ max: 200 })),
+});
+
+/** A session's list facts. Version 1 already fits: only the optional description is new. */
 export const SessionSummary = defineSummary({
-	version: 1,
-	schema: obj({
-		run: oneOf("idle", "busy", "failed", "stopped"),
-		reason: opt(str({ max: 200 })),
-		busy: int({ min: 0 }),
-		answeredAt: int<EpochMs>({ min: 0 }),
-		main: ConversationKey,
-	}),
+	version: 2,
+	schema: SummarySchema,
+	migrate: (old) => old as Static<typeof SummarySchema>,
 	fields: ["run", "busy", "answeredAt"],
 });
 

@@ -55,7 +55,8 @@ start. Its `making` resolves the input and names the agent thing as its **fixed 
 - **Its name** (target §9, "A session's name"): a make with `nameFromFirstMessage` (the add sheet's form, which asks
   no name; the coding app's start) keeps the make's name as a stand-in on A's row; the worker finds the main
   conversation's first input in Durable and hands its name to `OwnAgent.name`, which renames the session, as the
-  server, while its name is still the stand-in, then clears it. A name someone chose stays.
+  server, while its name is still the stand-in, then clears it. The comparison is part of the rename (`Workspace.setName({ name, was }, ctx)` refuses a stale name with `invalid` details `"name_changed"`).
+- **Title and description:** trusted server code gets `SessionDescription` from `/v1/server/sessions` with params `{}`. Its `set({ session, title, summary }, ctx)` returns `"named"` if the session's agent replaced the stand-in or the last automatic title, `"kept"` otherwise. A different name (also one given through the tools), or one with no record, stays. Both save the summary (up to 200 characters) as `SessionSummary.description`, visible to anyone who can see that row, without waking a worker.
 - **Where it starts** (`start-location.ts`): an asked choice if the maker may use its machine (else refused); else a
   usable preset; else a scratch folder on This device; else nowhere. A **scratch folder** is a new empty folder made at
   the make, before its commit, through the keeper (`machineScratch`): `<scratch root>/<session id>`, the root Pi's data

@@ -89,6 +89,8 @@ export const AgentRow = obj({
 	answeredAt: EpochMs,
 	wakeAt: EpochMs,
 	standIn: str(),
+	automaticName: opt(str()),
+	description: opt(str()),
 	main: ConversationKey,
 });
 
@@ -133,7 +135,7 @@ export type ChoiceRow = Static<typeof ChoiceRow>;
 
 /** The agent thing's store: its rows as named queries (each a key or index search), and every write. */
 export const AgentStore = sessionsPlugin.local("store", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
 		/**
@@ -229,7 +231,7 @@ export const AgentStore = sessionsPlugin.local("store", {
 		 */
 		archive: method(obj({ agentThing: AgentThingId, conversation: ConversationKey, archived: bool() })),
 		/** Clears the session's stand-in name: its first message named it, or found it renamed (`first-message-name.ts`). */
-		named: method(obj({ agentThing: AgentThingId })),
+		named: method(obj({ agentThing: AgentThingId, automaticName: opt(str()), description: opt(str({ max: 200 })) })),
 		/** Sets a conversation's own compaction (`null`: cleared). */
 		setCompaction: method(
 			obj({ agentThing: AgentThingId, conversation: ConversationKey, compaction: CompactionOrNull }),
@@ -570,8 +572,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					},
 					ctx,
 				),
-			named: ({ agentThing }, ctx) =>
-				onRow(agentThing, async (tx) => tx.update(agents, { agentThing }, { standIn: "" }), ctx),
+			named: ({ agentThing, ...fields }, ctx) =>
+				onRow(agentThing, async (tx) => tx.update(agents, { agentThing }, { standIn: "", ...fields }), ctx),
 			setCompaction: ({ agentThing, conversation, compaction }, ctx) =>
 				onRow(
 					agentThing,

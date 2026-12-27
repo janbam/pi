@@ -24,6 +24,7 @@ import { Things } from "@earendil-works/pi-roam/v1/server";
 import { ids, ROOT_CONVERSATION, within } from "@earendil-works/pi-roam/v1/testing";
 import { RowFacts } from "../../../test/things/faults.ts";
 import { collected } from "../../../test/until.ts";
+import { SessionDescription } from "../contract.server.ts";
 import { OwnAgent, type Report } from "../own.ts";
 import { asWorker, type SessionsServer, sessionsServer } from "./sessions.ts";
 
@@ -207,6 +208,29 @@ describe("naming from the first message (ERNDL-1593)", () => {
 	async function nameOf(session: SessionId): Promise<string | undefined> {
 		return (await s.n.things.workspace(session, context))?.name;
 	}
+
+	it("replaces automatic titles only and publishes descriptions even after a manual rename", async () => {
+		const session = await s.session("Session", { nameFromFirstMessage: true });
+		const descriptions = await s.n.host.get(SessionDescription, {}, context);
+		const set = (title: string, summary: string) => descriptions.set({ session, title, summary }, context);
+		await holding({ kind: "worker", session }, session, (own, ctx) => own.name({ name: "First" }, ctx));
+		assert.equal(await set("Automatic", "One"), "named");
+		assert.equal(await set("New", "Two"), "named");
+		assert.equal(await nameOf(session), "New");
+		await s.n.things.renameWorkspace({ workspace: session, name: "Mine" }, context);
+		assert.equal(await set("Lost", "Three"), "kept");
+		assert.equal(await nameOf(session), "Mine");
+		assert.deepEqual((await worldFacts(session))?.summary, {
+			run: "idle",
+			busy: 0,
+			answeredAt: 0,
+			main: "1",
+			description: "Three",
+		});
+		const chosen = await s.session("Chosen");
+		assert.equal(await descriptions.set({ session: chosen, title: "Lost", summary: "Four" }, context), "kept");
+		assert.equal(await nameOf(chosen), "Chosen");
+	});
 
 	it("renames a session that still has its stand-in, then waits no more", async () => {
 		const session = await s.session("Session", { nameFromFirstMessage: true });

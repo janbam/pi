@@ -131,7 +131,7 @@ export const InviteExpires = int({ min: MINUTE, max: 90 * DAY });
  * `makeWorkspace`.
  */
 export const Workspace = thingsPlugin.remote("workspace", {
-	version: 1,
+	version: 2,
 	// `""` is Pi, resolved on the server: a page starts a reader's tree at `useWorkspace(PI_WORKSPACE)` without naming
 	// Pi's id (a param can't be optional: Chord's params are required scalars).
 	params: { workspace: WorkspaceId },
@@ -180,8 +180,8 @@ export const Workspace = thingsPlugin.remote("workspace", {
 		 * managed by a workspace it leaves, at or below it, go with the move; answers how many.
 		 */
 		moveWorkspace: method(obj({ workspace: WorkspaceId, to: WorkspaceId }), MovedUses),
-		/** Renames this workspace (its own name: Rename here). */
-		setName: method(obj({ name: Name })),
+		/** Renames this workspace (Rename here); a stale `was` refuses with invalid details `name_changed`. */
+		setName: method(obj({ name: Name, was: opt(Name) })),
 		/** What this workspace opens with: a view or an app, holding below; `null` clears it. */
 		setOpensWith: method(obj({ opensWith: OpensWith })),
 		/** Renames `thing`, living here. */

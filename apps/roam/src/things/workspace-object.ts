@@ -144,7 +144,7 @@ export function serveWorkspace(host: FacetHost<PiRoamPrincipal>): void {
 				},
 				moveWorkspace: ({ workspace: below, to }, ctx) =>
 					store.moveWorkspace({ parent: workspace, workspace: below, to, caller }, ctx),
-				setName: ({ name }, ctx) => store.renameWorkspace({ workspace, name, caller }, ctx),
+				setName: (args, ctx) => store.renameWorkspace({ ...args, workspace, caller }, ctx),
 				setOpensWith: ({ opensWith }, ctx) => store.setOpensWith({ workspace, opensWith, caller }, ctx),
 				// Each checked at the write's turn: the tick here for the caller, then what the write needs (the thing living
 				// here; for a switch, the thing coming down from above).
