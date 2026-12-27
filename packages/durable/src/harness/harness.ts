@@ -78,7 +78,6 @@ import type {
 	Submission,
 	SubmissionDraft,
 	ToolRegistration,
-	TransferInboxResult,
 	Wake,
 } from "./types.ts";
 import { addUsageState, UsageDoc, type UsageState } from "./usage.ts";
@@ -386,7 +385,7 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		fromId: ConversationId,
 		toId: ConversationId,
 		options?: { readonly first?: InputSubmissionDraft },
-	): Promise<TransferInboxResult> {
+	): Promise<void> {
 		return this.#submissions.transferInbox(tx, fromId, toId, options);
 	}
 

@@ -12,13 +12,7 @@
 import { type Context, checkValue, type JsonValue, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ChatDigest, ConversationKey, PlacedMention } from "@earendil-works/pi-roam/v1/harness";
 import { PartyMention, type PartySubject } from "@earendil-works/pi-roam/v1/mentions";
-import {
-	type Conversation,
-	type ConversationId,
-	defineDoc,
-	type Harness,
-	type Tx,
-} from "@earendil-works/pi-roam/v1/worker";
+import { type ConversationId, defineDoc, type Harness, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type ChatData, ChatEntry, type ChatMention } from "./contract.ts";
 import { sessionsPlugin } from "./plugin.ts";
@@ -151,48 +145,27 @@ export async function takeChatDigestInTx(
 }
 
 /**
- * Reads the digest of unheard chat on `conversation` (`undefined`: none) with its newest sequence number, for a
- * person's `MoveInput` prepared before the move commit.
- */
-export async function chatDigest(
-	open: OpenHarness,
-	conversation: Conversation,
-	context: Context,
-): Promise<{ readonly digest: ChatDigest; readonly upTo: number } | undefined> {
-	const doc = await open.durable.snapshot(ChatDoc, conversation.id, context);
-	const newest = doc?.items.at(-1);
-	if (doc === undefined || newest === undefined) return undefined;
-	const dropped = doc.items[0]!.seq - doc.heard - 1;
-	return { digest: { text: digestText(doc.items, dropped), messages: doc.items.length }, upTo: newest.seq };
-}
-
-/**
  * Transfers unheard chat messages from `fromId` to `toId` inside the move commit `tx` and marks them heard on `fromId`
- * so returning to `fromId` never repeats them. Messages up to `alreadyHeardUpTo` (carried by a person's `MoveInput`)
- * are marked heard on `fromId` without copying to `toId`.
+ * so returning to `fromId` never repeats them.
  */
 export async function transferChatInTx(
 	tx: Tx,
 	open: OpenHarness,
 	fromId: ConversationId,
 	toId: ConversationId,
-	alreadyHeardUpTo = 0,
 ): Promise<void> {
 	if (fromId === toId || chatMap(open.durable).get(fromId) === false) return;
 	const fromChat = await tx.doc(ChatDoc, fromId);
 	if (fromChat.items.length === 0) return;
 	const newestSeq = fromChat.items.at(-1)!.seq;
-	const toMove = fromChat.items.filter((item) => item.seq > alreadyHeardUpTo);
-	if (toMove.length > 0) {
-		markHasChat(open.durable, toId);
-		const toChat = await tx.doc(ChatDoc, toId);
-		for (const item of toMove) {
-			toChat.items.push({ seq: toChat.next, name: item.name, said: item.said });
-			toChat.next++;
-		}
-		if (toChat.items.length > MAX_DIGEST_MESSAGES) {
-			toChat.items.splice(0, toChat.items.length - MAX_DIGEST_MESSAGES);
-		}
+	markHasChat(open.durable, toId);
+	const toChat = await tx.doc(ChatDoc, toId);
+	for (const item of fromChat.items) {
+		toChat.items.push({ seq: toChat.next, name: item.name, said: item.said });
+		toChat.next++;
+	}
+	if (toChat.items.length > MAX_DIGEST_MESSAGES) {
+		toChat.items.splice(0, toChat.items.length - MAX_DIGEST_MESSAGES);
 	}
 	if (newestSeq > fromChat.heard) fromChat.heard = newestSeq;
 	fromChat.items.splice(0, fromChat.items.length);

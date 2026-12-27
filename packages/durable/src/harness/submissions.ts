@@ -31,11 +31,9 @@ import { DURABLE_TELEMETRY_SCHEMA } from "./telemetry.ts";
 import type {
 	InputEntry,
 	InputSubmissionDraft,
-	MovedSubmission,
 	SettledSubmissionRecord,
 	Submission,
 	SubmissionDraft,
-	TransferInboxResult,
 	UserInput,
 } from "./types.ts";
 import { closedError, Waiters } from "./util.ts";
@@ -110,7 +108,7 @@ export class Submissions {
 		fromId: ConversationId,
 		toId: ConversationId,
 		options?: { readonly first?: InputSubmissionDraft },
-	): Promise<TransferInboxResult> {
+	): Promise<void> {
 		if (!this.#session.ownsTransaction(tx)) throw new Error("The transaction belongs to another Session");
 		if (tx.hasTableWrite) throw new ReadAfterWrite("transferInbox(tx, fromId, toId)");
 		const firstDraft = options?.first;
@@ -178,7 +176,6 @@ export class Submissions {
 			}
 		}
 
-		const moved: MovedSubmission[] = [];
 		const claimed = new Map<string, SubmissionId>();
 		if (firstDraft?.requestId !== undefined && firstId !== undefined) claimed.set(firstDraft.requestId, firstId);
 		for (let i = queuedIndexes.length - 1; i >= 0; i--) fromInbox.items.splice(queuedIndexes[i]!, 1);
@@ -188,12 +185,10 @@ export class Submissions {
 			if (winner !== undefined) {
 				// Already present on `toId` (or placed by `first`/an earlier item) under this request ID: settle duplicate.
 				tx.settleSubmission(item.id, { status: "unanswered", reason: "moved" });
-				moved.push({ id: winner, ...(requestId === undefined ? {} : { requestId }) });
 			} else {
 				txImpl.moveSubmission(item.id, fromId, toId, requestId);
 				if (requestId !== undefined) claimed.set(requestId, item.id);
 				toInbox.items.push(item);
-				moved.push({ id: item.id, ...(requestId === undefined ? {} : { requestId }) });
 			}
 		}
 
@@ -201,7 +196,6 @@ export class Submissions {
 			const { users, first } = await applyBoundary(tx, boundary, "final", this.#now());
 			if (users.length > 0) await startRun(tx, toId, toLive, { inputs: users, first });
 		}
-		return { ...(firstId === undefined ? {} : { first: firstId }), moved };
 	}
 
 	/** Run one admission in its `pi.durable.submit` span, asking for progress first, as the run it starts needs it. */

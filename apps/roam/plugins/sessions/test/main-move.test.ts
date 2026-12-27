@@ -2375,4 +2375,158 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 			"moved elevation placed on ROOT after ROOT's run failed",
 		);
 	});
+
+	it("F7: unheard chat is taken atomically inside the move commit (no duplicate with concurrent send, includes chat arriving during prep)", async () => {
+		const { session, worker } = await startSession("F7-atomic-chat");
+		const alice = await s.n.person("Alice");
+		const bob = await s.n.person("Bob");
+		const rootEntered = Promise.withResolvers<void>();
+		const rootGate = makeGate();
+		faux.setResponses([
+			async (_c, o) => {
+				rootEntered.resolve();
+				await waitGate(rootGate, o?.signal);
+				return fauxAssistantMessage("root stopped");
+			},
+			fauxAssistantMessage("lineB answered"),
+		]);
+
+		// Keep ROOT busy and write chat M1 before the move starts.
+		await sendPerson(worker, session, alice, ["busy on root"], "f7-busy");
+		await rootEntered.promise;
+		await sendPerson(
+			worker,
+			session,
+			bob,
+			["chat M1 before prep"],
+			"f7-chat-1",
+			ROOT_CONVERSATION,
+			"followUp",
+			"people",
+		);
+
+		// Pause the person move inside `fitMentions` (pre-commit).
+		const open = await worker.harness(context);
+		const fitEntered = Promise.withResolvers<void>();
+		const fitRelease = makeGate();
+		const realFit = open.fitMentions.bind(open);
+		let gateOnce = true;
+		(open as { fitMentions: typeof open.fitMentions }).fitMentions = async (conv, mentions, ctx) => {
+			if (gateOnce) {
+				gateOnce = false;
+				fitEntered.resolve();
+				await waitGate(fitRelease, undefined);
+			}
+			return realFit(conv, mentions, ctx);
+		};
+
+		const movePromise = moveAs(
+			worker,
+			{
+				requestId: "f7-move",
+				to: { kind: "fresh" },
+				input: { kind: "person", parts: ["move first message"] },
+				onRunning: { kind: "stop" },
+			},
+			alice,
+		);
+		await fitEntered.promise;
+
+		// While the move is paused in prep:
+		// 1. A normal person send Q takes and clears M1 atomically into queued Q.
+		await sendPerson(worker, session, alice, ["concurrent queued Q"], "f7-q", ROOT_CONVERSATION, "followUp");
+		// 2. Chat M2 arrives AFTER prep began, before the move commits!
+		await sendPerson(
+			worker,
+			session,
+			bob,
+			["chat M2 during prep"],
+			"f7-chat-2",
+			ROOT_CONVERSATION,
+			"followUp",
+			"people",
+		);
+
+		fitRelease.resolve();
+		const moved = await movePromise;
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		const lineB = moved.conversation;
+		await waitIdle(worker, lineB);
+
+		const inputs = userInputs(await allEntries(worker, lineB));
+		const firstEntry = inputs.find((e) => entryText(e).includes("move first message"));
+		const qEntry = inputs.find((e) => entryText(e).includes("concurrent queued Q"));
+		assert.ok(firstEntry !== undefined && qEntry !== undefined);
+		const firstModel = JSON.stringify(firstEntry.model);
+		const qModel = JSON.stringify(qEntry.model);
+
+		// M1 was taken by Q (not duplicated in `first`), and M2 (arriving during prep) was taken by `first`!
+		assert.ok(qModel.includes("chat M1 before prep"), "queued Q carries M1");
+		assert.ok(!firstModel.includes("chat M1 before prep"), "first must not duplicate M1 already taken by Q");
+		assert.ok(firstModel.includes("chat M2 during prep"), "first takes M2 arriving during prep inside commit");
+		const bChat = await open.durable.snapshot(ChatDoc, conversationId(lineB), context);
+		assert.equal(bChat?.items.length ?? 0, 0, "no leftover unheard chat on lineB");
+	});
+
+	it("F9 & F10: move first input uses move: namespace apart from ordinary sends, and same-line no-op records done without creating MainDoc", async () => {
+		const { session, worker } = await startSession("F9-F10");
+		const alice = await s.n.person("Alice");
+		faux.setResponses([fauxAssistantMessage("ordinary"), fauxAssistantMessage("moved first")]);
+		const open = await worker.harness(context);
+
+		// F10: same-line no-op records MainMoveDoneDoc without creating MainDoc.
+		const noop = await moveAs(worker, {
+			requestId: "f10-noop",
+			to: { kind: "existing", conversation: ROOT_CONVERSATION },
+			onRunning: { kind: "refuse" },
+		});
+		assert.deepEqual(noop, {
+			kind: "moved",
+			conversation: ROOT_CONVERSATION,
+			from: ROOT_CONVERSATION,
+			replayed: false,
+		});
+		assert.equal(await open.durable.snapshot(MainDoc, context), undefined, "same-line no-op creates no MainDoc");
+
+		// F9: ordinary send uses `sessions:<person>:<id>`, while a move's first input uses `move:<requestId>`.
+		await sendPerson(worker, session, alice, ["ordinary send"], "shared-id");
+		await waitIdle(worker, ROOT_CONVERSATION);
+		const moved = await moveAs(
+			worker,
+			{
+				requestId: "shared-id",
+				to: { kind: "fresh" },
+				input: { kind: "person", parts: ["move first with same id"] },
+				onRunning: { kind: "refuse" },
+			},
+			alice,
+		);
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		const lineB = moved.conversation;
+		await waitIdle(worker, lineB);
+		assert.ok(
+			userInputs(await allEntries(worker, lineB)).some((e) => entryText(e).includes("move first with same id")),
+		);
+		assert.ok(
+			(await open.durable.commit(
+				(tx) => tx.submissionByRequest(conversationId(lineB), "move:shared-id"),
+				context,
+			)) !== undefined,
+			"move first input stored under move: namespace",
+		);
+
+		// F10: repeating the earlier same-line no-op requestId after moving to lineB replays without moving back!
+		const replayNoop = await moveAs(worker, {
+			requestId: "f10-noop",
+			to: { kind: "existing", conversation: ROOT_CONVERSATION },
+			onRunning: { kind: "refuse" },
+		});
+		assert.deepEqual(replayNoop, {
+			kind: "moved",
+			conversation: ROOT_CONVERSATION,
+			from: ROOT_CONVERSATION,
+			replayed: true,
+		});
+		assert.equal(await workerMain(worker), lineB, "replayed same-line no-op must not move back from lineB");
+	});
 });

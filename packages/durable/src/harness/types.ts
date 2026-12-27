@@ -1064,18 +1064,6 @@ export interface Conversation {
 	watch(context: Context, window?: ConversationWindow): Promise<ConversationWatch>;
 }
 
-/** One queued submission moved by `Harness.transferInbox()`. */
-export type MovedSubmission = {
-	readonly id: SubmissionId;
-	readonly requestId?: string;
-};
-
-/** Result of `Harness.transferInbox()`: the optional `first` submission ID and every moved submission. */
-export type TransferInboxResult = {
-	readonly first?: SubmissionId;
-	readonly moved: readonly MovedSubmission[];
-};
-
 export type ConversationWatch = WatchHandle<ConversationView>;
 
 /** Durable agent harness over one Session. */
@@ -1125,7 +1113,7 @@ export interface Harness extends Session {
 		fromId: ConversationId,
 		toId: ConversationId,
 		options?: { readonly first?: InputSubmissionDraft },
-	): Promise<TransferInboxResult>;
+	): Promise<void>;
 	/**
 	 * Commit the abort mark, signal and join an active run invocation, and schedule the abort invocation. A task whose
 	 * definition cannot take it settles as `orphaned` instead.

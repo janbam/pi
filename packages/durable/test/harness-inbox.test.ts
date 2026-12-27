@@ -1146,18 +1146,13 @@ describe("inbox transfer", () => {
 		expect((await status(writeSub)).status).toBe("queued");
 		expect((await status(sub2)).status).toBe("queued");
 
-		const res = await harness.commit(
+		await harness.commit(
 			(tx) =>
 				harness.transferInbox(tx, root.id, target.id, {
 					first: { type: "input", content: "first on target", requestId: "first-1" },
 				}),
 			context,
 		);
-		expect(res.first).toBeDefined();
-		expect(res.moved).toEqual([
-			{ id: sub1.id, requestId: "req-1" },
-			{ id: sub2.id, requestId: "req-2" },
-		]);
 
 		// Original Submission handles settle `done` on `target`.
 		harness.resume();
@@ -1228,16 +1223,16 @@ describe("inbox transfer", () => {
 			}, context),
 		).rejects.toThrow("transferInbox");
 
-		const res = await harness.commit(
+		await harness.commit(
 			(tx) =>
 				harness.transferInbox(tx, root.id, target.id, {
 					first: { type: "input", content: "already", requestId: "dup-req" },
 				}),
 			context,
 		);
-		expect(res.first).toBe(already.id);
-		expect(res.moved).toEqual([{ id: already.id, requestId: "dup-req" }]);
 		expect((await status(dup)).status).toBe("unanswered");
+		const targetByReq = await harness.commit((tx) => tx.submissionByRequest(target.id, "dup-req"), context);
+		expect(targetByReq?.id).toBe(already.id);
 
 		gate.resolve(answer("done"));
 		await active.wait(context);
@@ -1263,16 +1258,17 @@ describe("inbox transfer", () => {
 		await waitFor(async () => (await harness.snapshot(LiveDoc, root.id, context))?.run !== undefined);
 		const queued = await root.submit({ type: "input", content: "from queue", requestId: "shared-req" }, context);
 
-		const res = await harness.commit(
+		await harness.commit(
 			(tx) =>
 				harness.transferInbox(tx, root.id, target.id, {
 					first: { type: "input", content: "from first", requestId: "shared-req" },
 				}),
 			context,
 		);
-		expect(res.first).toBeDefined();
-		expect(res.moved).toEqual([{ id: res.first!, requestId: "shared-req" }]);
 		expect((await status(queued)).status).toBe("unanswered");
+		const firstOnTarget = await harness.commit((tx) => tx.submissionByRequest(target.id, "shared-req"), context);
+		expect(firstOnTarget).toBeDefined();
+		expect(firstOnTarget?.id).not.toBe(queued.id);
 		harness.resume();
 		await target.waitForIdle(context);
 		expect(transcript(await allEntries(target))).toEqual(["pi.user:from first", "pi.assistant:answered once"]);

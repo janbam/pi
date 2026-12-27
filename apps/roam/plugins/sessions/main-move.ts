@@ -63,7 +63,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { authorOf, said } from "./agent-conversation.ts";
-import { chatDigest, primeChat, transferChatInTx } from "./chat.ts";
+import { primeChat, takeChatDigestInTx, transferChatInTx } from "./chat.ts";
 import { AgentConversation, type SendPart } from "./contract.ts";
 import { sessionsPlugin } from "./plugin.ts";
 import { StopsDoc } from "./stop.ts";
@@ -76,16 +76,18 @@ export type MoveTarget =
 
 /** Optional first input placed on the destination line once it becomes main (before any moved queued inputs). */
 export type MoveInput =
-	| { readonly kind: "person"; readonly parts: readonly SendPart[]; readonly requestId?: string }
+	| { readonly kind: "person"; readonly parts: readonly SendPart[] }
 	| {
 			readonly kind: "input";
 			readonly text: string;
 			readonly author: InputAuthor;
 			readonly entry?: DrawnEntry;
-			readonly requestId?: string;
 	  };
 
-/** How a move handles an active run on the line being left. */
+/**
+ * How a move handles an active run on the line being left.
+ * `terminate` is for direct tools only (code-mode calls have their own nested task id and are refused as `not_alone`).
+ */
 export type MoveRunningPolicy =
 	| { readonly kind: "refuse" }
 	| { readonly kind: "stop" }
@@ -157,7 +159,15 @@ const TerminateLeftRun = defineTask<
 	abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
 });
 
-type PreparedInput = { readonly draft: InputSubmissionDraft; readonly chatUpTo: number };
+type PreparedInput =
+	| { readonly kind: "draft"; readonly draft: InputSubmissionDraft }
+	| {
+			readonly kind: "person";
+			readonly author: InputAuthor;
+			readonly text: string;
+			readonly mentions: readonly ExpandedMention[];
+			readonly requestId: string;
+	  };
 
 /** Serves `MainLine` and its `afterTools` termination safety net on `host`. */
 export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
@@ -303,10 +313,8 @@ async function prepareTarget(
 		if (record === undefined || record.owner !== undefined) {
 			return { kind: "refused", reason: "invalid_target", main: from };
 		}
-		if (targetKey === from) {
-			return request.input !== undefined
-				? { kind: "refused", reason: "invalid_target", main: from }
-				: { kind: "moved", conversation: from, from, replayed: false };
+		if (targetKey === from && request.input !== undefined) {
+			return { kind: "refused", reason: "invalid_target", main: from };
 		}
 		return { kind: "target", key: targetKey };
 	}
@@ -372,9 +380,11 @@ async function commitMove(
 		if (targetRecord === undefined || targetRecord.owner !== undefined)
 			return { kind: "refused", reason: "invalid_target", main: from };
 		if (to === from) {
-			return request.input !== undefined
-				? { kind: "refused", reason: "invalid_target", main: from }
-				: { kind: "moved", conversation: from, from };
+			if (request.input !== undefined) return { kind: "refused", reason: "invalid_target", main: from };
+			// Record same-line no-op under `requestId` so a later retry after another move replays instead of moving back;
+			// leaves `MainDoc` untouched.
+			await tx.doc(MainMoveDoneDoc, request.requestId, { from, to: from });
+			return { kind: "moved", conversation: from, from };
 		}
 
 		const fromLive = await tx.doc(LiveDoc, fromId);
@@ -392,13 +402,21 @@ async function commitMove(
 			compaction: fromAgent.compaction === undefined ? null : { ...fromAgent.compaction },
 		});
 
-		await open.durable.transferInbox(
-			tx,
-			fromId,
-			toId,
-			prepared === undefined ? undefined : { first: prepared.draft },
-		);
-		await transferChatInTx(tx, open, fromId, toId, prepared?.chatUpTo ?? 0);
+		// Take unheard chat atomically inside the move commit for a person's first input, or transfer it to `to`.
+		let firstDraft: InputSubmissionDraft | undefined;
+		if (prepared?.kind === "person") {
+			const digest = await takeChatDigestInTx(tx, open, fromId);
+			firstDraft = {
+				...inputDraft(prepared.author, prepared.text, prepared.mentions, undefined, digest),
+				requestId: prepared.requestId,
+				whenBusy: "steer",
+			};
+		} else if (prepared?.kind === "draft") {
+			firstDraft = prepared.draft;
+		}
+
+		await open.durable.transferInbox(tx, fromId, toId, firstDraft === undefined ? undefined : { first: firstDraft });
+		if (prepared?.kind !== "person") await transferChatInTx(tx, open, fromId, toId);
 
 		// Mark the left run aborted inside this same commit so it can neither cross another boundary nor resume after crash.
 		if (stopTaskId !== undefined) {
@@ -440,7 +458,7 @@ function checkRunningLive(
 	return tools.length === 1 && tools[0]?.taskId === policy.taskId ? undefined : "not_alone";
 }
 
-/** Validates and prepares `request.input` (ticks, mention expansion, image fitting, and unheard chat digest). */
+/** Validates and prepares `request.input` (ticks, mention expansion, and image fitting; chat is taken at commit). */
 async function prepareInput(
 	open: OpenHarness,
 	session: SessionId,
@@ -449,14 +467,15 @@ async function prepareInput(
 	ctx: Ctx<PiRoamPrincipal>,
 ): Promise<PreparedInput> {
 	const input = request.input!;
+	const inputRequestId = `move:${request.requestId}`;
 	if (input.kind === "input") {
 		if (input.entry !== undefined && RESERVED_ENTRY_KINDS.has(input.entry.kind)) {
 			throw invalid("args", `sessions: ${input.entry.kind} is an entry kind the transcript draws itself`);
 		}
 		const draft = inputDraft(input.author, input.text, [], input.entry);
 		return {
-			draft: { ...draft, requestId: input.requestId ?? `move:${request.requestId}`, whenBusy: "steer" },
-			chatUpTo: 0,
+			kind: "draft",
+			draft: { ...draft, requestId: inputRequestId, whenBusy: "steer" },
 		};
 	}
 
@@ -472,17 +491,7 @@ async function prepareInput(
 			? { text, mentions: [] as readonly ExpandedMention[] }
 			: await (await ctx.get(Expansion, {})).expand({ conversation: from, text, mentions, deadline }, ctx);
 	const fitted = await open.fitMentions(from, expanded.mentions, ctx);
-	const fromConv = await open.durable.conversation(conversationId(from), ctx);
-	const chat = fromConv === undefined ? undefined : await chatDigest(open, fromConv, ctx);
-	const draft = inputDraft(author, expanded.text, fitted, undefined, chat?.digest);
-	return {
-		draft: {
-			...draft,
-			requestId: `sessions:${author.person}:${input.requestId ?? request.requestId}`,
-			whenBusy: "steer",
-		},
-		chatUpTo: chat?.upTo ?? 0,
-	};
+	return { kind: "person", author, text: expanded.text, mentions: fitted, requestId: inputRequestId };
 }
 
 /** Removes any `leaving` entries whose runs have already finished or been replaced by a different run. */
