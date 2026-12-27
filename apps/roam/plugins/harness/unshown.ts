@@ -4,11 +4,30 @@
 // So whoever places one asks here inside the commit that places it: whoever moves main and then looks for a run on the
 // conversation left sees every one.
 
-import { forbidden } from "@earendil-works/pi-roam/v1";
+import {
+	AssistantEntry,
+	CompactionEntry,
+	forbidden,
+	ResetEntry,
+	SystemEntry,
+	ToolResultEntry,
+	UserEntry,
+} from "@earendil-works/pi-roam/v1";
 import type { ConversationId, EntryId, Tx } from "@earendil-works/pi-roam/v1/worker";
-import { type ConversationKey, conversationKey } from "./contract.ts";
+import { type ConversationKey, conversationKey, INPUT_ENTRY } from "./contract.ts";
 import type { SessionSettings } from "./contract.worker.ts";
 import { messages } from "./messages.ts";
+
+/** Entry kinds no drawn input takes: Durable's own and the harness's input, which the transcript draws itself. */
+export const RESERVED_ENTRY_KINDS: ReadonlySet<string> = new Set([
+	INPUT_ENTRY,
+	UserEntry.kind,
+	AssistantEntry.kind,
+	ToolResultEntry.kind,
+	CompactionEntry.kind,
+	ResetEntry.kind,
+	SystemEntry.kind,
+]);
 
 /** Whether `settings` name another main conversation than `key` (none known: no). */
 export function mainMoved(settings: SessionSettings | undefined | null, key: ConversationKey): boolean {

@@ -30,7 +30,7 @@ import {
 	withAbortSignal,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { type ConversationKey, conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { type ConversationKey, conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { makeWorkspace, ServerRuntime, SessionDeliveries, Things } from "@earendil-works/pi-roam/v1/server";
 import {
@@ -58,8 +58,10 @@ import {
 	fauxAssistantMessage,
 	Harness,
 	MemoryStorage,
+	type SubmissionId,
 	type SubmissionRecord,
 	ThingRequest,
+	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
 import { HarnessSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { FAUX, harnessWorld, holdingOf, ModelProviderKind, PROVIDER, SETTINGS } from "../../../test/harness-world.ts";
@@ -83,7 +85,30 @@ const REQUEST_RAISE_PROBE = fileURLToPath(new URL("../../../test/plugins/request
 const spawnCall = (args: JsonObject) =>
 	callAnswer("codemode", { code: `return await tools.pi__subagents__tools__spawn(${JSON.stringify(args)});` });
 
-const open = (durable: Harness) => ({ durable, ready: async () => {}, closing: false });
+const open = (durable: Harness) => ({
+	durable,
+	ready: async () => {},
+	closing: false,
+	place: async <T>(
+		options: {
+			readonly conversation: ConversationKey | undefined;
+			readonly requestId?: string;
+			readonly admit: (tx: Tx, key: ConversationKey, target: Conversation) => Promise<T>;
+			readonly existing?: (submission: SubmissionId, conversation: ConversationKey) => T;
+		},
+		ctx: Context,
+	) => {
+		const key = options.conversation ?? ("1" as ConversationKey);
+		const target = (await durable.conversation(conversationId(key), ctx))!;
+		return durable.commit(async (tx) => {
+			if (options.requestId !== undefined && options.existing !== undefined) {
+				const found = await tx.submissionByRequest(conversationId(key), options.requestId);
+				if (found !== undefined) return options.existing(found.id, key);
+			}
+			return options.admit(tx, key, target);
+		}, ctx);
+	},
+});
 const live = () => false;
 
 async function entries(conversation: Conversation, context: Context) {

@@ -63,6 +63,7 @@ async function opened(initial: KnownSettings | undefined | null) {
 	const registry = createRegistry();
 	const settings = new ConversationSettings({
 		settings: () => state.settings,
+		localMain: () => undefined,
 		models: () => state.models,
 		installed: () => registry.snapshot(),
 		codemode: () => CODEMODE,

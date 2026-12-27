@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-telemetry";
 import { ConversationBusy, ConversationIdle, ReadAfterWrite } from "../errors.ts";
 import type { ObservedCommit, SessionImpl } from "../session/session.ts";
+import type { Transaction } from "../session/transaction.ts";
 import { isSettled } from "../signals.ts";
 import type { ConversationId, JsonObject, SubmissionId, SubmissionRecord, Tx } from "../types.ts";
 import { startRun } from "./generation.ts";
@@ -16,16 +17,25 @@ import {
 	applyBoundary,
 	hasQueuedReset,
 	InboxDoc,
+	type InboxItem,
 	isDisplayOnly,
 	isStale,
 	pickInputEntry,
 	prepareBoundary,
+	type QueuedInput,
 	type QueueModes,
 	removeInboxItem,
 } from "./inbox.ts";
 import { LiveDoc } from "./live.ts";
 import { DURABLE_TELEMETRY_SCHEMA } from "./telemetry.ts";
-import type { InputEntry, SettledSubmissionRecord, Submission, SubmissionDraft, UserInput } from "./types.ts";
+import type {
+	InputEntry,
+	InputSubmissionDraft,
+	SettledSubmissionRecord,
+	Submission,
+	SubmissionDraft,
+	UserInput,
+} from "./types.ts";
 import { closedError, Waiters } from "./util.ts";
 
 type AbortResult = "aborted" | "already_placed" | "settled";
@@ -85,6 +95,107 @@ export class Submissions {
 			admitSubmission(tx, conversationId, draft, this.#now(), this.#queueModes(), span),
 		);
 		return admission.id;
+	}
+
+	/**
+	 * Atomically re-home every queued input (leaving queued writes on `fromId`) onto `toId`, optionally prepending
+	 * `options.first` (checked by `requestId`). Re-homed submissions keep their `SubmissionId`, `requestId`, `trace`,
+	 * and `notify` by updating `conversationId` in place; if `toId` is idle, runs one final boundary and starts a run on
+	 * `toId`. Must precede table writes in `tx`. Does not call `resume()`.
+	 */
+	async transferInbox(
+		tx: Tx,
+		fromId: ConversationId,
+		toId: ConversationId,
+		options?: { readonly first?: InputSubmissionDraft },
+	): Promise<void> {
+		if (!this.#session.ownsTransaction(tx)) throw new Error("The transaction belongs to another Session");
+		if (tx.hasTableWrite) throw new ReadAfterWrite("transferInbox(tx, fromId, toId)");
+		const firstDraft = options?.first;
+		if (firstDraft?.entry !== undefined) checkInputEntry(firstDraft.entry);
+
+		const fromInbox = await tx.doc(InboxDoc, fromId);
+		const toInbox = fromId === toId ? fromInbox : await tx.doc(InboxDoc, toId);
+		const toLive = await tx.doc(LiveDoc, toId);
+
+		// Snapshot queued inputs on `fromId` and perform all table reads before the first table write.
+		const queuedIndexes: number[] = [];
+		const queuedItems: {
+			readonly item: QueuedInput;
+			readonly record: SubmissionRecord | undefined;
+			readonly duplicate: SubmissionRecord | undefined;
+		}[] = [];
+		if (fromId !== toId) {
+			for (let index = 0; index < fromInbox.items.length; index++) {
+				const item = fromInbox.items[index]!;
+				if (item.mode === "write") continue;
+				const record = await tx.submission(item.id);
+				const duplicate =
+					record?.requestId === undefined ? undefined : await tx.submissionByRequest(toId, record.requestId);
+				queuedIndexes.push(index);
+				queuedItems.push({ item: copyJson(item) as QueuedInput, record, duplicate });
+			}
+		}
+		const existingFirst =
+			firstDraft?.requestId === undefined ? undefined : await tx.submissionByRequest(toId, firstDraft.requestId);
+		const boundary = toLive.run === undefined ? await prepareBoundary(tx, toId, this.#queueModes()) : undefined;
+
+		// Table writes begin here: place `first`, re-home moved inputs, then run `toId`'s boundary if idle.
+		const txImpl = tx as Transaction;
+		let firstId: SubmissionId | undefined;
+		if (firstDraft !== undefined) {
+			if (existingFirst !== undefined) {
+				if (existingFirst.type !== "input") {
+					throw new Error(
+						`Request ${firstDraft.requestId} already identifies a submission of type ${existingFirst.type}`,
+					);
+				}
+				firstId = existingFirst.id;
+			} else {
+				const created = await tx.createSubmission({
+					conversationId: toId,
+					requestId: firstDraft.requestId,
+					trace: tx.context.telemetry.propagation?.inject(tx.context.telemetry),
+					notify: firstDraft.notify,
+					type: "input",
+					status: "queued",
+				});
+				const content = copyJson(firstDraft.content, {
+					omitUndefinedProperties: true,
+				}) as JsonRepresentation<UserInput>;
+				const entry = firstDraft.entry === undefined ? {} : { entry: pickInputEntry(firstDraft.entry) };
+				const pushed: InboxItem = {
+					id: created.id,
+					mode: firstDraft.whenBusy === "steer" ? "steer" : "followUp",
+					content,
+					...entry,
+					...(firstDraft.onAbort === "keep" ? { onAbort: "keep" as const } : {}),
+				};
+				toInbox.items.push(pushed);
+				firstId = created.id;
+			}
+		}
+
+		const claimed = new Map<string, SubmissionId>();
+		if (firstDraft?.requestId !== undefined && firstId !== undefined) claimed.set(firstDraft.requestId, firstId);
+		for (let i = queuedIndexes.length - 1; i >= 0; i--) fromInbox.items.splice(queuedIndexes[i]!, 1);
+		for (const { item, record, duplicate } of queuedItems) {
+			const requestId = record?.requestId;
+			const winner = duplicate?.id ?? (requestId === undefined ? undefined : claimed.get(requestId));
+			if (winner !== undefined) {
+				// Already present on `toId` (or placed by `first`/an earlier item) under this request ID: settle duplicate.
+				tx.settleSubmission(item.id, { status: "unanswered", reason: "moved" });
+			} else {
+				txImpl.moveSubmission(item.id, fromId, toId, requestId);
+				if (requestId !== undefined) claimed.set(requestId, item.id);
+				toInbox.items.push(item);
+			}
+		}
+
+		if (boundary !== undefined && toInbox.items.length > 0) {
+			const { users, first } = await applyBoundary(tx, boundary, "final", this.#now());
+			if (users.length > 0) await startRun(tx, toId, toLive, { inputs: users, first });
+		}
 	}
 
 	/** Run one admission in its `pi.durable.submit` span, asking for progress first, as the run it starts needs it. */

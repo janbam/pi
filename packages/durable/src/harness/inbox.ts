@@ -33,7 +33,7 @@ export function withdrawnInput(item: QueuedInput, conversationId: ConversationId
 	return { ...(copyJson(item) as QueuedInput), conversationId };
 }
 
-/** Built-in queue of one conversation's submissions waiting for a boundary, in ID order. */
+/** Built-in queue of one conversation's submissions waiting for a boundary. A transfer can put a newer input first. */
 export type InboxState = { items: InboxItem[] };
 
 export const InboxDoc = defineDoc<InboxState>({
@@ -60,7 +60,7 @@ export type Boundary = {
 };
 
 /**
- * Selected user items, in ID order, the first entry the boundary placed, a write's or a user item's (a run it starts
+ * Selected user items, in queue order, the first entry the boundary placed, a write's or a user item's (a run it starts
  * begins there, `LiveRun.first`), and whether a `head: "self"` write (a reset) was placed.
  */
 export type BoundaryResult = {
@@ -88,7 +88,7 @@ export async function prepareBoundary(tx: Tx, conversationId: ConversationId, mo
 /**
  * Place the queued items a boundary selects (spec §6): every write, the first or all steers, and at `final` the first
  * or all follow-ups. A selected reset turns a `postTools` boundary into `final`. Writes are placed first and user
- * items after them, each in ID order, so user items queued before a reset run in the new context. A write whose head
+ * items after them, each in queue order, so user items queued before a reset run in the new context. A write whose head
  * targets an entry before the active range, including a range started earlier in this commit, is stale. Selected and
  * stale items are removed positionally.
  */
@@ -184,7 +184,7 @@ export async function removeInboxItem(tx: Tx, conversationId: ConversationId, id
 /**
  * Withdraw the queued inputs of a conversation as `Conversation.abort()` and abort cascades do: each settles
  * `unanswered` with reason `aborted` and leaves the inbox, except those submitted with `onAbort: "keep"`; queued writes
- * stay for later placement. Returns the withdrawn inputs in ID order as drafts of `tx`, revoked when it ends: a caller
+ * stay for later placement. Returns the withdrawn inputs in queue order as drafts of `tx`, revoked when it ends: a caller
  * that keeps them copies them (`withdrawnInput`); one that doesn't costs no copy.
  */
 export function withdrawAbortedInputs(tx: Tx, conversationId: ConversationId): Promise<QueuedInput[]> {
@@ -193,7 +193,7 @@ export function withdrawAbortedInputs(tx: Tx, conversationId: ConversationId): P
 
 /**
  * Withdraw every queued input of a conversation, as a failed run does under `afterFailedRun: "withdraw"`: each settles
- * `unanswered` with `reason` and leaves the inbox; queued writes stay for later placement. Returns them in ID order as
+ * `unanswered` with `reason` and leaves the inbox; queued writes stay for later placement. Returns them in queue order as
  * drafts of `tx`, revoked when it ends (copy what outlives it: `withdrawnInput`).
  */
 export function withdrawQueuedInputs(tx: Tx, conversationId: ConversationId, reason: string): Promise<QueuedInput[]> {
@@ -202,7 +202,7 @@ export function withdrawQueuedInputs(tx: Tx, conversationId: ConversationId, rea
 
 /**
  * Settle and remove the queued inputs `withdraws` selects, keeping the order of the items that stay; returns the
- * removed ones in ID order, as drafts of `tx` (revoked when it ends).
+ * removed ones in queue order, as drafts of `tx` (revoked when it ends).
  */
 async function withdrawInputs(
 	tx: Tx,

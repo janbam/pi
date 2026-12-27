@@ -1103,10 +1103,28 @@ export interface Harness extends Session {
 		conversationId?: ConversationId,
 	): Promise<"aborted" | "already_placed" | "settled" | "not_found">;
 	/**
+	 * Atomically re-home every queued input (leaving queued writes on `fromId`) onto `toId`, optionally prepending
+	 * `options.first`. Re-homed submissions keep their `SubmissionId`, `requestId`, `trace`, and `notify`; if `toId` is
+	 * idle, runs a final boundary and starts a run on `toId`. Must precede table writes in `tx`. Does not call
+	 * `resume()`.
+	 */
+	transferInbox(
+		tx: Tx,
+		fromId: ConversationId,
+		toId: ConversationId,
+		options?: { readonly first?: InputSubmissionDraft },
+	): Promise<void>;
+	/**
 	 * Commit the abort mark, signal and join an active run invocation, and schedule the abort invocation. A task whose
 	 * definition cannot take it settles as `orphaned` instead.
 	 */
 	abortTask(id: TaskId, context: Context): Promise<"marked" | "terminal">;
+	/**
+	 * Stage the abort mark inside the caller's commit `tx` (or orphan a blocked task with no live owned work, as
+	 * `abortTask()` does). The commit listener signals any active run invocation upon commit; joining and settling
+	 * happen after the commit. Must precede table writes in `tx` unless `tx.task(id)` was already read.
+	 */
+	markTaskAborted(tx: Tx, id: TaskId): Promise<"marked" | "terminal">;
 	/**
 	 * `tx.signal()` in a commit of its own: deliver `value` to task `taskId` under `key`. Enables scheduling, so a host
 	 * arms its recovery wakeup first, as before `submit()`. Checks nothing about the caller.

@@ -28,9 +28,9 @@ import {
 } from "@earendil-works/pi-roam/v1/harness";
 import { MENTIONS_MAX, type MentionPart } from "@earendil-works/pi-roam/v1/mentions";
 import { admitBySessionAccess, type Conversation, type ConversationView } from "@earendil-works/pi-roam/v1/worker";
-import { type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
-import { chatDigest, chatMentions, markHeard, mentionsOwnAgent, writeChat } from "./chat.ts";
+import { chatMentions, mentionsOwnAgent, primeChat, takeChatDigestInTx, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
 import { AgentConversation, type EntriesQuery, type ImageRef, SAID_MAX, type SendPart } from "./contract.ts";
 import { compactByHand } from "./hand-compaction.ts";
@@ -78,7 +78,6 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 		AgentConversation,
 		({ session, conversation }, principal, _admitted, self) => {
 			const harness = self.registry(SessionHarness);
-			const settings = self.registry(SessionSettings);
 			const id = conversationId(conversation);
 			// The harness may still be opening when a call comes (a worker just started): the call waits for it as long as
 			// its caller's context lets it, and for the conversation, which a key of no conversation of the session
@@ -127,7 +126,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 				submit: async ({ parts, whenBusy, to, requestId }, ctx) => {
 					const author = authorOf(ctx.principal);
 					const { text, mentions } = said(parts);
-					const { harness, conversation: opened } = await open(ctx);
+					const { harness } = await open(ctx);
 					const request = `sessions:${author.person}:${requestId}`;
 					// Chat mode: words for the people here, unless they ask the session's own agent (`@Pi`).
 					if (to === "people" && !mentionsOwnAgent(mentions, session)) {
@@ -137,13 +136,12 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 							mentions: chatMentions(mentions),
 							sentAt: epochNow(),
 						};
-						await writeChat(harness, opened, data, request, settings, ctx);
+						await writeChat(harness, conversation, data, request, ctx);
 						return null;
 					}
 					// A text starting with `/` may be rewritten at send (a prompt template), so it is expanded too.
 					const expansion =
 						mentions.length === 0 && !text.startsWith("/") ? undefined : await ctx.get(Expansion, {});
-					const chat = await chatDigest(harness, opened, ctx);
 					await harness.submit(
 						conversation,
 						{
@@ -151,18 +149,20 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 							requestId: request,
 							author,
 							whenBusy,
-							...(chat === undefined ? {} : { chat: chat.digest }),
-							// Expanded inside the submit, once ready: one readiness and one deadline for the send.
+							chat: {
+								prepare: (key, context) => primeChat(harness, conversationId(key), context),
+								take: (tx, key) => takeChatDigestInTx(tx, harness, conversationId(key)),
+							},
+							// Expanded inside the submit for the resolved destination conversation.
 							...(expansion === undefined
 								? {}
 								: {
-										mentions: (deadline, context) =>
-											expansion.expand({ conversation, text, mentions, deadline }, context),
+										mentions: (deadline, context, key) =>
+											expansion.expand({ conversation: key, text, mentions, deadline }, context),
 									}),
 						},
 						ctx,
 					);
-					if (chat !== undefined) await markHeard(opened, chat.upTo, ctx);
 					return null;
 				},
 				// Only its sender: the queued input's author is the caller (by person, so any of their sign-ins). Read from
@@ -222,7 +222,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
  * `admitBySessionAccess`) but send nothing here: Send is the people's tick, and their code submits through
  * `SessionHarness` with an author of its own.
  */
-function authorOf(principal: PiRoamPrincipal | undefined): Extract<InputAuthor, { kind: "person" }> {
+export function authorOf(principal: PiRoamPrincipal | undefined): Extract<InputAuthor, { kind: "person" }> {
 	// `undefined`: no principal, which Chord never runs a remote call with; refused all the same, as no person.
 	if (principal?.kind !== "person") throw forbidden(`sessions: a ${principal?.kind} sends through SessionHarness`);
 	return { kind: "person", person: principal.person, name: principal.name };
@@ -233,7 +233,7 @@ function authorOf(principal: PiRoamPrincipal | undefined): Extract<InputAuthor, 
  * text is blank or longer than `SAID_MAX`, or has more than `MENTIONS_MAX` mentions (wire input: `Send` bounds each
  * part and their count, not their sum or kinds).
  */
-function said(parts: readonly SendPart[]): { text: string; mentions: PlacedMention[] } {
+export function said(parts: readonly SendPart[]): { text: string; mentions: PlacedMention[] } {
 	let text = "";
 	const mentions: PlacedMention[] = [];
 	for (const part of parts) {

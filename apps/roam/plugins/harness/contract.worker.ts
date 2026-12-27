@@ -10,6 +10,7 @@ import type {
 	Harness,
 	SubmissionId,
 	ToolExecutionApi,
+	Tx,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type {
@@ -27,6 +28,7 @@ import type {
 	ConversationKey,
 	DrawnEntry,
 	ExpandedInput,
+	ExpandedMention,
 	InputAuthor,
 	Location,
 	LocationInput,
@@ -34,6 +36,7 @@ import type {
 	ToolsAllowlist,
 } from "./contract.ts";
 import type { HeldThing, SessionObjects } from "./harness-part.ts";
+import type { PlaceOptions } from "./place.ts";
 import { harnessPlugin } from "./plugin.ts";
 
 export { againAll, againWhen } from "./again-when.ts";
@@ -64,8 +67,10 @@ export {
 	type SessionObjects,
 } from "./harness-part.ts";
 export { mainOnlyTool } from "./installed-tool.ts";
+export { type LeftRun, MainDoc, type MainState } from "./main-doc.ts";
 // A tool switches kind's tools: the plugin's tools through its things, and the kind's own make, config and switch.
 export { managedHeld, managedPart, managedTools } from "./managed-tools.ts";
+export type { PlaceOptions } from "./place.ts";
 // The fix a refusal for want of a role names.
 export { ROLE_FIX } from "./role-fix.ts";
 // What shows a thing to the people viewing the session (the things tools' `open` emits through it; another part may).
@@ -91,7 +96,7 @@ export {
 } from "./thing-tools.ts";
 export { type SwitchedNamespace, switchedTools, switchesTools } from "./tool-switches-worker.ts";
 // What a plugin asks that places inputs through Durable itself: is this version of the session still the one shown.
-export { mainMoved, refuseUnshown } from "./unshown.ts";
+export { mainMoved, RESERVED_ENTRY_KINDS, refuseUnshown } from "./unshown.ts";
 
 /**
  * Extensions installed in every conversation of the session, before work resumes: one contribution per facet, an array.
@@ -282,19 +287,35 @@ export type OpenHarness = {
 	 * session's work ended; rejects only when `context` is cancelled. What `submit` waits before it places an input.
 	 */
 	ready(context: Context): Promise<void>;
+	/** Current worker-owned main conversation (`undefined` on sessions that have never moved via `MainLine`). */
+	readonly localMain: NativeWatchable<ConversationKey | undefined>;
+	/** Whether `MainDoc` exists in Durable (cached from open; updated synchronously on the first move). */
+	hasMainDoc(): boolean;
+	/** Marks `MainDoc` present synchronously when staging its first write (for group-commit exactness). */
+	markMainDoc(): void;
+	/** The current main conversation (`MainDoc` if present, else `SessionSettings`). */
+	main(context: Context): Promise<ConversationKey>;
+	/** Places an input, write, elevation, or report atomically against `MainDoc`. */
+	place<T>(options: PlaceOptions<T>, context: Context): Promise<T>;
+	/** Fits images inside `mentions` to `conversation`'s configured model using the harness's image processor. */
+	fitMentions(
+		conversation: ConversationKey,
+		mentions: readonly ExpandedMention[],
+		context: Context,
+	): Promise<readonly ExpandedMention[]>;
 	/**
 	 * The one way to start work: waits as `ready` does, then has `mentions` expand the send (given the send's one
-	 * deadline: the ready bound from the call, what readiness left of it; answering the text to place, which a
-	 * rewrite at send may have replaced, and the mentions at their places in it), fits their images to the
-	 * conversation's model, and submits that text by `author` to `conversation` (the main one when `undefined`), placed
-	 * as an input entry with the sender block first and the expansions last (`inputDraft`); with `entry`, placed as that
-	 * kind with its data beside the author instead (another plugin's kind, drawn by its `entryRenderer`: a page's send),
-	 * the model's message the same, and no mentions (the types take one or the other). `chat`, the chat digest people's
-	 * talk since the agent last heard makes, is placed right after the sender block (not with `entry`). While the conversation works, `whenBusy`
-	 * says how the input reaches it (Durable's: `steer`, at its next step; `followUp`, the default, once the run ended).
-	 * One readiness per send; the end of the session's work is checked again at the write.
-	 * A `conversation` that is a version of the session nobody is shown any more (top-level, not the main one, written to
-	 * before) takes no input, checked at the write too.
+	 * deadline: the ready bound from the call, what readiness left of it, and the destination conversation; answering
+	 * the text to place, which a rewrite at send may have replaced, and the mentions at their places in it), fits their
+	 * images to the conversation's model, and submits that text by `author` to `conversation` (the main one when
+	 * `undefined`), placed as an input entry with the sender block first and the expansions last (`inputDraft`); with
+	 * `entry`, placed as that kind with its data beside the author instead (another plugin's kind, drawn by its
+	 * `entryRenderer`: a page's send), the model's message the same, and no mentions (the types take one or the other).
+	 * `chat` takes the digest of unheard talk inside the admitting commit, only for a new input. The digest goes
+	 * right after the sender block (not with `entry`).
+	 * While the conversation works, `whenBusy` says how the input reaches it (Durable's: `steer`, at its next step;
+	 * `followUp`, the default, once the run ended). One readiness per send; the end of the session's work is checked
+	 * again at the write.
 	 */
 	submit(
 		conversation: ConversationKey | undefined,
@@ -305,11 +326,22 @@ export type OpenHarness = {
 			readonly whenBusy?: "steer" | "followUp";
 		} & (
 			| {
-					readonly mentions?: (deadline: EpochMs, context: Context) => Promise<ExpandedInput>;
-					readonly chat?: ChatDigest;
+					readonly mentions?: (
+						deadline: EpochMs,
+						context: Context,
+						conversation: ConversationKey,
+					) => Promise<ExpandedInput>;
+					readonly chat?: {
+						readonly prepare?: (conversation: ConversationKey, context: Context) => Promise<void>;
+						readonly take: (tx: Tx, conversation: ConversationKey) => Promise<ChatDigest | undefined>;
+					};
 					readonly entry?: undefined;
 			  }
-			| { readonly entry: DrawnEntry; readonly mentions?: undefined; readonly chat?: undefined }
+			| {
+					readonly entry: DrawnEntry;
+					readonly mentions?: undefined;
+					readonly chat?: undefined;
+			  }
 		),
 		context: Context,
 	): Promise<SubmissionId>;

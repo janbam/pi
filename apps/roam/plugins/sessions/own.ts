@@ -38,6 +38,7 @@ import { sessionsPlugin } from "./plugin.ts";
 const WholeReport = obj({
 	kind: lit("whole"),
 	seq: int({ min: 1 }),
+	main: opt(ConversationKey),
 	run: RunState,
 	busy: int({ min: 0 }),
 	conversations: arr(ConversationInfo),
@@ -51,6 +52,7 @@ const WholeReport = obj({
 const ChangesReport = obj({
 	kind: lit("changes"),
 	seq: int({ min: 1 }),
+	main: opt(ConversationKey),
 	run: opt(RunState),
 	busy: opt(int({ min: 0 })),
 	conversations: opt(arr(ConversationInfo)),

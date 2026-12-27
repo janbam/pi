@@ -72,6 +72,7 @@ import type {
 	HarnessOptions,
 	HarnessSettings,
 	Harness as HarnessType,
+	InputSubmissionDraft,
 	RegistrySnapshot,
 	SettledTask,
 	Submission,
@@ -379,8 +380,21 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		return this.#submissions.abort(id, context, conversationId);
 	}
 
+	transferInbox(
+		tx: Tx,
+		fromId: ConversationId,
+		toId: ConversationId,
+		options?: { readonly first?: InputSubmissionDraft },
+	): Promise<void> {
+		return this.#submissions.transferInbox(tx, fromId, toId, options);
+	}
+
 	abortTask(id: TaskId, context: Context): Promise<"marked" | "terminal"> {
 		return this.#tasks.abort(id, context);
+	}
+
+	async markTaskAborted(tx: Tx, id: TaskId): Promise<"marked" | "terminal"> {
+		return (await this.#tasks.markAbort(tx, id)).result;
 	}
 
 	async signal<T>(

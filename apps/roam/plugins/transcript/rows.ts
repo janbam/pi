@@ -190,6 +190,55 @@ export function messageEntry(row: AnyRow): EntryId | undefined {
 	return row.kind === "answer" || row.kind === "user" || row.kind === "entry" ? row.entry.id : undefined;
 }
 
+/** What a row must open after the list reaches it. */
+export type RevealOpen =
+	| { readonly kind: "steps"; readonly run: string; readonly step: string; readonly entry: EntryId }
+	| { readonly kind: "context"; readonly view: "summary" | "note"; readonly entry: EntryId };
+
+/**
+ * An answer can have thoughts and calls too: prefer its text as before, otherwise the first row for the entry.
+ * Only a reveal searches the steps; a call and its result name the same step.
+ */
+export function findRevealTarget(
+	rows: readonly Row[],
+	entry: EntryId,
+): { readonly anchor: string; readonly open?: RevealOpen } | undefined {
+	const message = rows.find((row) => messageEntry(row) === entry);
+	if (message) return { anchor: scrollAnchor(message) };
+
+	const matches = (call: CallRef) => call.entry.id === entry || call.result?.id === entry;
+	for (const row of rows) {
+		switch (row.kind) {
+			case "failed":
+			case "thought":
+			case "marker":
+				if (row.entry.id !== entry) break;
+				if (row.kind === "marker" && row.view)
+					return { anchor: scrollAnchor(row), open: { kind: "context", view: row.view, entry } };
+				return { anchor: scrollAnchor(row) };
+			case "call":
+				if (matches(row.call)) return { anchor: scrollAnchor(row) };
+				break;
+			case "step":
+				if (matches(row.call)) {
+					const step = row.call.toolCall;
+					return { anchor: scrollAnchor(row), open: { kind: "steps", run: step, step, entry } };
+				}
+				break;
+			case "activity": {
+				const step = row.steps.find((s) => (s.kind === "call" ? matches(s.call) : s.entry.id === entry));
+				if (step)
+					return {
+						anchor: scrollAnchor(row),
+						open: { kind: "steps", run: stepId(row.steps[0]!), step: stepId(step), entry },
+					};
+				break;
+			}
+		}
+	}
+	return undefined;
+}
+
 /**
  * A row's scroll anchor, which names that row only: committed messages by their entry (also when their streaming/render
  * key changes), a run's row by its last step (its key follows the row before it, so the run right below the window's

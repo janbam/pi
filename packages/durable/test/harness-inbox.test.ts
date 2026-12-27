@@ -13,6 +13,8 @@ import {
 } from "@earendil-works/pi-ai";
 import {
 	type Conversation,
+	defineExtension,
+	defineTask,
 	defineTool,
 	type EntryRecord,
 	GenerationTask,
@@ -1101,5 +1103,260 @@ describe("usage", () => {
 		expect(commits[1]!.ops.every((op) => op[0] === "s" && op[1][1] === "faux/faux-1")).toBe(true);
 		expect(commits.every((commit) => commit.entries >= 1)).toBe(true);
 		await harness.close(context);
+	});
+});
+
+describe("inbox transfer", () => {
+	it("moves queued inputs preserving id/requestId/entry, prepends first, leaves queued writes, and persists submissionByRequest across reopen", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "pi-durable-transfer-"));
+		directories.add(directory);
+		const path = join(directory, "session.sqlite");
+		const gate = deferred<AssistantMessage>();
+		const setup = chatSetup();
+		setup.settings.followUpMode = "all";
+		setup.settings.steeringMode = "all";
+		setup.faux.setResponses([() => gate.promise, answer("target answered all")]);
+
+		const { harness, root } = await openChat(await openNodeSqliteStorage(path), setup);
+		const { model } = await root.agent(context);
+		const target = await harness.createConversation(
+			{ ownership: { kind: "ownerless" }, agent: { model: model ?? null } },
+			context,
+		);
+
+		// Keep `root` busy so subsequent submits queue in `root`'s inbox.
+		const active = await root.submit({ type: "input", content: "on root" }, context);
+		await waitFor(async () => (await harness.snapshot(LiveDoc, root.id, context))?.run !== undefined);
+		const sub1 = await root.submit(
+			{
+				type: "input",
+				content: "moved one",
+				requestId: "req-1",
+				whenBusy: "followUp",
+				entry: { kind: "custom.input", data: { who: "bob" } },
+			},
+			context,
+		);
+		const writeSub = await root.submit({ type: "write", entry: queuedNote("stay-on-root") }, context);
+		const sub2 = await root.submit(
+			{ type: "input", content: "moved two", requestId: "req-2", whenBusy: "steer" },
+			context,
+		);
+		expect((await status(sub1)).status).toBe("queued");
+		expect((await status(writeSub)).status).toBe("queued");
+		expect((await status(sub2)).status).toBe("queued");
+
+		await harness.commit(
+			(tx) =>
+				harness.transferInbox(tx, root.id, target.id, {
+					first: { type: "input", content: "first on target", requestId: "first-1" },
+				}),
+			context,
+		);
+
+		// Original Submission handles settle `done` on `target`.
+		harness.resume();
+		const [s1, s2] = await Promise.all([sub1.wait(context), sub2.wait(context)]);
+		expect(s1.status).toBe("done");
+		expect(s1.conversationId).toBe(target.id);
+		expect(s2.status).toBe("done");
+		expect(s2.conversationId).toBe(target.id);
+
+		// Queued write stayed on `root`, while inputs left `root`.
+		expect((await status(writeSub)).status).toBe("queued");
+		expect((await harness.snapshot(InboxDoc, root.id, context))?.items.map((i) => i.id)).toEqual([writeSub.id]);
+
+		// Target placed `first`, then `sub1` (with custom entry), then `sub2`, in order.
+		const targetEntries = await allEntries(target);
+		expect(transcript(targetEntries)).toEqual([
+			"pi.user:first on target",
+			"custom.input:moved one",
+			"pi.user:moved two",
+			"pi.assistant:target answered all",
+		]);
+		const custom = targetEntries.find((e) => e.kind === "custom.input");
+		expect(custom?.data).toEqual({ who: "bob" });
+
+		// Finish `root`'s run cleanly before closing.
+		gate.resolve(answer("root done"));
+		await active.wait(context);
+		await harness.waitForIdle(context);
+
+		// `submissionByRequest` moved cleanly from `root` to `target` and persists across SQLite reopen.
+		await harness.close(context);
+		const reopened = await openChat(await openNodeSqliteStorage(path), setup);
+		const byReq = await reopened.harness.commit(
+			async (tx) => ({
+				onRoot: await tx.submissionByRequest(root.id, "req-1"),
+				onTarget: await tx.submissionByRequest(target.id, "req-1"),
+			}),
+			context,
+		);
+		expect(byReq.onRoot).toBeUndefined();
+		expect(byReq.onTarget?.id).toBe(sub1.id);
+		expect(byReq.onTarget?.conversationId).toBe(target.id);
+		await reopened.harness.close(context);
+	});
+
+	it("deduplicates requestId on target and rejects transferInbox after a table write", async () => {
+		const gate = deferred<AssistantMessage>();
+		const setup = chatSetup();
+		setup.faux.setResponses([answer("a1"), () => gate.promise]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		const { model } = await root.agent(context);
+		const target = await harness.createConversation(
+			{ ownership: { kind: "ownerless" }, agent: { model: model ?? null } },
+			context,
+		);
+
+		const already = await target.submit({ type: "input", content: "already", requestId: "dup-req" }, context);
+		await already.wait(context);
+
+		const active = await root.submit({ type: "input", content: "busy" }, context);
+		await waitFor(async () => (await harness.snapshot(LiveDoc, root.id, context))?.run !== undefined);
+		const dup = await root.submit({ type: "input", content: "dup", requestId: "dup-req" }, context);
+
+		await expect(
+			harness.commit(async (tx) => {
+				await tx.createConversation({ ownership: { kind: "ownerless" } });
+				await harness.transferInbox(tx, root.id, target.id);
+			}, context),
+		).rejects.toThrow("transferInbox");
+
+		await harness.commit(
+			(tx) =>
+				harness.transferInbox(tx, root.id, target.id, {
+					first: { type: "input", content: "already", requestId: "dup-req" },
+				}),
+			context,
+		);
+		expect((await status(dup)).status).toBe("unanswered");
+		const targetByReq = await harness.commit((tx) => tx.submissionByRequest(target.id, "dup-req"), context);
+		expect(targetByReq?.id).toBe(already.id);
+
+		gate.resolve(answer("done"));
+		await active.wait(context);
+		await harness.close(context);
+	});
+
+	it("deduplicates when options.first.requestId matches a queued input on fromId", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "pi-durable-transfer-dup-"));
+		directories.add(directory);
+		const path = join(directory, "session.sqlite");
+		const gate = deferred<AssistantMessage>();
+		const setup = chatSetup();
+		setup.settings.followUpMode = "all";
+		setup.faux.setResponses([() => gate.promise, answer("answered once")]);
+		const { harness, root } = await openChat(await openNodeSqliteStorage(path), setup);
+		const { model } = await root.agent(context);
+		const target = await harness.createConversation(
+			{ ownership: { kind: "ownerless" }, agent: { model: model ?? null } },
+			context,
+		);
+
+		const active = await root.submit({ type: "input", content: "busy" }, context);
+		await waitFor(async () => (await harness.snapshot(LiveDoc, root.id, context))?.run !== undefined);
+		const queued = await root.submit({ type: "input", content: "from queue", requestId: "shared-req" }, context);
+
+		await harness.commit(
+			(tx) =>
+				harness.transferInbox(tx, root.id, target.id, {
+					first: { type: "input", content: "from first", requestId: "shared-req" },
+				}),
+			context,
+		);
+		expect((await status(queued)).status).toBe("unanswered");
+		const firstOnTarget = await harness.commit((tx) => tx.submissionByRequest(target.id, "shared-req"), context);
+		expect(firstOnTarget).toBeDefined();
+		expect(firstOnTarget?.id).not.toBe(queued.id);
+		harness.resume();
+		await target.waitForIdle(context);
+		expect(transcript(await allEntries(target))).toEqual(["pi.user:from first", "pi.assistant:answered once"]);
+		gate.resolve(answer("root done"));
+		await active.wait(context);
+		await harness.close(context);
+	});
+
+	it("markTaskAborted marks a running task inside the same commit as transferInbox, signals it, and orphans a blocked task", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "pi-durable-mark-abort-"));
+		directories.add(directory);
+		const path = join(directory, "session.sqlite");
+		const started = deferred<void>();
+		let abortedSignal = false;
+		const setup = chatSetup();
+		setup.faux.setResponses([
+			(_c, o) =>
+				new Promise<AssistantMessage>((_resolve, reject) => {
+					started.resolve();
+					o?.signal?.addEventListener("abort", () => {
+						abortedSignal = true;
+						reject(new Error("aborted"));
+					});
+				}),
+			answer("target ran"),
+		]);
+
+		const { harness, root } = await openChat(await openNodeSqliteStorage(path), setup);
+		const { model } = await root.agent(context);
+		const target = await harness.createConversation(
+			{ ownership: { kind: "ownerless" }, agent: { model: model ?? null } },
+			context,
+		);
+		await root.submit({ type: "input", content: "busy" }, context);
+		await started.promise;
+
+		// Pre-read `tx.task(taskId)` before `transferInbox`, then mark aborted in the SAME commit.
+		const runTaskId = (await harness.snapshot(LiveDoc, root.id, context))!.run!.taskId;
+		const marked = await harness.commit(async (tx) => {
+			await tx.task(runTaskId);
+			await harness.transferInbox(tx, root.id, target.id, {
+				first: { type: "input", content: "go target", requestId: "ma-1" },
+			});
+			return harness.markTaskAborted(tx, runTaskId);
+		}, context);
+		expect(marked).toBe("marked");
+		harness.resume();
+		const settled = await harness.waitForTask(runTaskId, context);
+		expect(settled.state.outcome.status).toBe("aborted");
+		expect(abortedSignal).toBe(true);
+		await target.waitForIdle(context);
+		expect(transcript(await allEntries(target))).toEqual(["pi.user:go target", "pi.assistant:target ran"]);
+		await harness.close(context);
+
+		// Blocked task whose definition is no longer installed: `markTaskAborted` orphans it like `abortTask`.
+		const customTask = defineTask<null, { readonly phase: "hold" }, null>({
+			name: "test:disappearing",
+			version: 1,
+			initial: () => ({ phase: "hold" }),
+			phases: {
+				hold: () => new Promise(() => {}),
+			},
+			abort: (_t, runtime, ctx) =>
+				runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+		});
+		const ext = defineExtension({ name: "test:disappearing-ext", tasks: [customTask] });
+		const setupWithTask = chatSetup();
+		setupWithTask.registry.install(ext);
+		const first = await openChat(await openNodeSqliteStorage(path), setupWithTask);
+		const createdTaskId = await first.harness.commit(
+			(tx) =>
+				tx.createTask(customTask, null, { ownership: { kind: "conversation" }, conversationId: first.root.id }),
+			context,
+		);
+		await first.harness.close(context);
+
+		// Reopen WITHOUT `ext` so `createdTaskId` is blocked (missing definition), then abort in a transaction.
+		const withoutExt = await openChat(await openNodeSqliteStorage(path), chatSetup());
+		const orphanResult = await withoutExt.harness.commit(
+			(tx) => withoutExt.harness.markTaskAborted(tx, createdTaskId),
+			context,
+		);
+		expect(orphanResult).toBe("marked");
+		const afterOrphan = await withoutExt.harness.getTask(createdTaskId, context);
+		expect(afterOrphan?.state.status).toBe("terminal");
+		if (afterOrphan?.state.status === "terminal") {
+			expect(afterOrphan.state.outcome.status).toBe("orphaned");
+		}
+		await withoutExt.harness.close(context);
 	});
 });

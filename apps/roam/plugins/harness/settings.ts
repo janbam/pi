@@ -49,6 +49,8 @@ import { Completion } from "./waits.ts";
  */
 export type SettingsSources = {
 	readonly settings: () => KnownSettings | undefined | null;
+	/** Synchronous worker-owned `MainDoc.main` when present, ahead of `SessionSettings` propagation. */
+	readonly localMain: () => ConversationKey | undefined;
 	readonly models: () => Models;
 	readonly installed: () => RegistrySnapshot;
 	readonly codemode: () => Extension;
@@ -244,7 +246,19 @@ export class ConversationSettings {
 	 */
 	location = async (conversation: ConversationId, context: Context): Promise<Location | undefined> => {
 		const settings = this.#sources.settings();
-		const own = settings?.conversations.get(conversationKey(conversation));
+		const localMain = this.#sources.localMain();
+		const key = conversationKey(conversation);
+		// While `MainDoc` is ahead of `SessionSettings`, the new main inherits the left main's location immediately
+		// (never any stale location still stored on the existing target row).
+		const effectiveKey =
+			localMain !== undefined &&
+			settings !== undefined &&
+			settings !== null &&
+			key === localMain &&
+			localMain !== settings.main
+				? settings.main
+				: key;
+		const own = settings?.conversations.get(effectiveKey);
 		if (own?.location !== undefined) return own.location ?? undefined;
 		// The owner read from the conversation's record each time (nothing kept per conversation); Durable's root never
 		// has one (whether or not it is main).

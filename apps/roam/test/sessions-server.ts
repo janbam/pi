@@ -53,6 +53,8 @@ import { BOXES } from "./test-machine.ts";
 import { BY, kindServerOn } from "./things/kind-server.ts";
 import type { Recording } from "./things/world.ts";
 
+export { FauxModelProvider } from "../src/api/v1/testing/faux-model-provider/contract.ts";
+
 /** The environments plugin's name as `pluginFacet` names it: its folder's. */
 const ENVIRONMENTS = "environments";
 

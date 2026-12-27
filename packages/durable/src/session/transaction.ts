@@ -69,19 +69,27 @@ import type {
 } from "../types.ts";
 import { ROOT_CONVERSATION_ID } from "../types.ts";
 import { prepareForkDocumentCopies } from "./forks.ts";
-import { documentKey, incarnationKey, scopeKey, tableKeys } from "./keys.ts";
+import { documentKey, incarnationKey, requestKey, scopeKey, tableKeys } from "./keys.ts";
 
 type AnyTaskRecord = TaskRecord<JsonValue, JsonValue, JsonValue>;
 
-/** A staged submission change: a settlement, or the placement of a queued submission at its entry. */
-type SubmissionChange = SubmissionSettlement | { readonly status: "placed"; readonly entry: EntryId };
+/** A staged submission change: a settlement, placement at its entry, or re-homing to another conversation. */
+type SubmissionChange =
+	| SubmissionSettlement
+	| { readonly status: "placed"; readonly entry: EntryId }
+	| { readonly status: "moved"; readonly conversationId: ConversationId };
 
 /**
  * Complete record after applying one change. Placement turns a queued input `placed` and a queued write `done`; a
- * continue is never queued, so never placed. Only a placed input or continue can be answered. A settled record stays.
+ * continue is never queued, so never placed. Only a placed input or continue can be answered. Re-homing updates the
+ * conversation of a queued submission in place. A settled record stays.
  */
 function applySubmissionChange(current: SubmissionRecord, change: SubmissionChange): SubmissionRecord {
 	if (current.status === "done" || current.status === "unanswered") return current;
+	if (change.status === "moved") {
+		if (current.status !== "queued") throw new Error(`Submission ${current.id} is not queued`);
+		return { ...current, conversationId: change.conversationId };
+	}
 	if (change.status === "placed") {
 		if (current.status !== "queued") throw new Error(`Submission ${current.id} is not queued`);
 		const status = current.type === "input" ? "placed" : "done";
@@ -271,8 +279,10 @@ export class Transaction implements Tx {
 	readonly #tasksById = new Map<TaskId, TransactionTask>();
 	/** Submissions created by this transaction, by ID. */
 	readonly #submissions = new Map<SubmissionId, SubmissionRecord>();
-	/** Submission settlements and placements in staging order; resolved against the latest candidate record during assembly. */
+	/** Submission settlements, placements, and moves in staging order; resolved during assembly. */
 	readonly #submissionChanges: { readonly id: SubmissionId; readonly change: SubmissionChange }[] = [];
+	/** Extra write keys (e.g. old `(conversationId, requestId)` of a re-homed submission) gated by `GatedStorage`. */
+	readonly #extraKeys: string[] = [];
 
 	/** Write and publication plans of every staged incarnation, built during assembly. */
 	readonly #plans: DocumentPlan[] = [];
@@ -297,6 +307,14 @@ export class Transaction implements Tx {
 	/** Internal: whether a table write was staged, after which table reads throw `ReadAfterWrite`. */
 	get hasTableWrite(): boolean {
 		return this.#hasTableWrite;
+	}
+
+	/** Internal: task record already read or staged in this transaction (`undefined` if never read). */
+	knownTask(id: TaskId): Promise<AnyTaskRecord | undefined> | undefined {
+		const entry = this.#tasksById.get(id);
+		if (entry === undefined) return undefined;
+		if (entry.write !== undefined) return Promise.resolve(entry.write.record);
+		return entry.committedRead;
 	}
 
 	/**
@@ -594,6 +612,22 @@ export class Transaction implements Tx {
 		this.#assertOpen();
 		this.#hasTableWrite = true;
 		this.#submissionChanges.push({ id, change: { status: "placed", entry } });
+	}
+
+	/**
+	 * Internal: re-home a queued submission to `toConversationId` in place, keeping its ID, request ID, trace and
+	 * `notify`. Also gates the old `(fromConversationId, requestId)` key for `GatedStorage`.
+	 */
+	moveSubmission(
+		id: SubmissionId,
+		fromConversationId: ConversationId,
+		toConversationId: ConversationId,
+		requestId?: string,
+	): void {
+		this.#assertOpen();
+		this.#hasTableWrite = true;
+		if (requestId !== undefined) this.#extraKeys.push(requestKey(fromConversationId, requestId));
+		this.#submissionChanges.push({ id, change: { status: "moved", conversationId: toConversationId } });
 	}
 
 	/** Deliver a signal to a task (spec suspendable §3.2): a read of the task, then a write of it when the key changes. */
@@ -963,7 +997,7 @@ export class Transaction implements Tx {
 	 * the scope of every incarnation it creates or retires.
 	 */
 	writeKeys(): string[] {
-		const keys: string[] = [];
+		const keys: string[] = [...this.#extraKeys];
 		tableKeys(this.#writes, keys);
 		for (const plan of this.#plans) {
 			if (plan.content === undefined && !plan.retire) continue;

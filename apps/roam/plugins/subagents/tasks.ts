@@ -37,12 +37,11 @@ import {
 	type TaskRuntime,
 	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
-import {
-	type KnownSettings,
-	mainMoved,
-	type OpenHarness,
-	type SessionObjects,
-	type SessionSettings,
+import type {
+	KnownSettings,
+	OpenHarness,
+	SessionObjects,
+	SessionSettings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { StopsDoc } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type Outcome, outcomeOf, reportAuthor } from "./outcome.ts";
@@ -254,22 +253,44 @@ async function endReported(
 	context: PhaseContext,
 	outcome: (tx: Tx) => Promise<Outcome | undefined>,
 ): Promise<void> {
-	for (;;) {
+	if (input.from !== undefined) {
 		const back = await sender(sources, input, context);
-		// The model chosen for the session is applied to a version shown just now, before a report starts a run on it.
-		if (input.from === undefined) await sources.harness.value!.ready(context);
 		const conversation = (await runtime.conversation(back.id, context))!;
-		let moved = false;
 		await runtime.commit(async (tx) => {
-			moved = input.from === undefined && mainMoved(sources.settings.value, conversationKey(back.id));
-			if (moved) return undefined;
 			const found = await outcome(tx);
 			if (found !== undefined)
 				await conversation.admit(tx, delivered(report(input.to, input.name, found), back, runtime.now()));
 			return done(null);
 		}, context);
-		if (!moved) return;
+		return;
 	}
+	let bound: Awaited<ReturnType<CarrierRuntime["conversation"]>>;
+	await sources.harness.value!.place(
+		{
+			conversation: undefined,
+			prepare: async (key, ctx) => {
+				bound = await runtime.conversation(conversationId(key), ctx);
+			},
+			commit: async (fn, ctx) => {
+				let output!: Awaited<ReturnType<typeof fn>>;
+				await runtime.commit(async (tx) => {
+					output = await fn(tx);
+					return output.commit ? done(null) : undefined;
+				}, ctx);
+				return output.result;
+			},
+			admit: async (tx) => {
+				const found = await outcome(tx);
+				if (found !== undefined)
+					await bound!.admit(
+						tx,
+						delivered(report(input.to, input.name, found), { archived: false }, runtime.now()),
+					);
+				return null;
+			},
+		},
+		context,
+	);
 }
 
 /**

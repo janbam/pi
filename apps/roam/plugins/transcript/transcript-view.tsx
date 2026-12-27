@@ -47,12 +47,12 @@ import {
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { type Detail, DetailLevel } from "./detail.ts";
-import { useAsked } from "./entry-reveal.ts";
+import { useAsked, useStepMark } from "./entry-reveal.ts";
 import { type HandedShown, useHandedSends } from "./handed-sends.tsx";
 import { WaitingLines } from "./in-place.ts";
 import { useKnownMentions } from "./known-mentions.ts";
 import listStyles from "./list/plain-list.module.css";
-import { PlainList } from "./list/plain-list.tsx";
+import { PlainList, type PlainListProps } from "./list/plain-list.tsx";
 import type { LiveStore } from "./live-store.ts";
 import { ChipsProvider } from "./mention-chip.tsx";
 import { copyWithMentions } from "./mention-copy.ts";
@@ -70,9 +70,10 @@ import {
 	type AnyRow,
 	anchoredEntry,
 	type CallRef,
+	findRevealTarget,
 	goingIndex,
 	goingRow,
-	messageEntry,
+	type RevealOpen,
 	type Row,
 	type RunHeadRow,
 	scrollAnchor,
@@ -84,9 +85,9 @@ import {
 } from "./rows.ts";
 import { SendersContext, useSenders } from "./senders.ts";
 import { ShownTracker } from "./shown.ts";
-import { StepsSheet } from "./steps-sheet.tsx";
+import { StepsSheet, useOpenContext, useOpenSteps } from "./steps-sheet.tsx";
 import styles from "./transcript.module.css";
-import { TranscriptContext, type TranscriptShared, useSliceSubscribe } from "./transcript-context.ts";
+import { TranscriptContext, type TranscriptShared, useSliceSubscribe, useTranscript } from "./transcript-context.ts";
 
 /** What the page facet gives every transcript: the models of the held feeds and the visits' reveals. */
 export type TranscriptParts = {
@@ -145,6 +146,7 @@ type RevealVisit = {
 };
 
 type MessageRequest = {
+	readonly dropAsk: (() => void) | undefined;
 	readonly entry: EntryId;
 	readonly attempt: number;
 	readonly resume: boolean;
@@ -183,6 +185,7 @@ function HeldConversation(props: HeldProps) {
 		const previous = visits.get(visitKey);
 		return {
 			entry: revealEntry,
+			dropAsk: ask === undefined ? undefined : drop,
 			attempt,
 			resume: previous !== undefined && (previous.kind === "pending" || previous.placement !== placement),
 			isPlaced: () => {
@@ -194,7 +197,7 @@ function HeldConversation(props: HeldProps) {
 				landed();
 			},
 		};
-	}, [revealEntry, visitKey, visits, placement, attempt, landed]);
+	}, [revealEntry, visitKey, visits, placement, attempt, landed, ask, drop]);
 	// Back to a pending visit still owes a jump. Switching the conversation between main and side takes the same
 	// visit to a different scroller, so the old scroller's placement does not count there.
 	useLayoutEffect(() => {
@@ -387,15 +390,23 @@ function Conversation(
 		() => sharedRows(model, items, cards, session, detail, revealEntry),
 		[model, items, cards, session, detail, revealEntry],
 	);
-	const revealRow = useMemo(() => {
-		if (revealEntry === undefined) return undefined;
-		const row = committed.find((row) => messageEntry(row) === revealEntry);
-		return row === undefined ? undefined : scrollAnchor(row);
-	}, [committed, revealEntry]);
-	const reveal = useMemo(
-		() => (request === undefined ? undefined : { visit: request, key: revealRow }),
-		[revealRow, request],
-	);
+	// Freeze what to open at landing: new rows or a detail change should not reopen a pane the reader closed.
+	const [opening, setOpening] = useState<{ request: MessageRequest; open: RevealOpen }>();
+	const reveal = useMemo(() => {
+		if (!request) return undefined;
+		const target = revealEntry === undefined ? undefined : findRevealTarget(committed, revealEntry);
+		const open = target?.open;
+		return {
+			visit: request,
+			key: target?.anchor,
+			...(open && { landed: () => setOpening({ request, open }) }),
+		};
+	}, [request, committed, revealEntry]);
+	// A system entry or empty answer has no row. Only a link should replace the transcript with an error.
+	const unrendered = revealEntry !== undefined && reveal?.key === undefined;
+	useLayoutEffect(() => {
+		if (unrendered) request?.dropAsk?.();
+	}, [unrendered, request]);
 	// One per shown conversation (`Conversation` is keyed by it): the texts there as it opens show at once.
 	const [reveals] = useState(() => new Reveals(openedTexts(committed, model.live.get("answer"))));
 	const [waiting] = useState(() => new WaitingLines());
@@ -491,7 +502,11 @@ function Conversation(
 	const mentions = useKnownMentions(session, conversation, items);
 	// One per shown conversation: `Conversation` is keyed by it.
 	const [paths] = useState(() => new PathMentions());
-	const renderRow = useCallback((row: AnyRow, visit: object | undefined) => <RowView row={row} expand={visit} />, []);
+	// Restoring a placed link after a page ask must not reopen a thought the reader closed.
+	const renderRow = useCallback<PlainListProps<AnyRow>["renderRow"]>(
+		(row, visit) => <RowView row={row} expand={row.kind === "thought" && visit?.isPlaced() ? undefined : visit} />,
+		[],
+	);
 	const { overlap } = useAction(props.feed);
 	const onEarlier = useCallback(() => model.loadEarlier(overlap), [model, overlap]);
 	const restoreAnchor = useCallback(
@@ -505,7 +520,7 @@ function Conversation(
 		},
 		[model, overlap],
 	);
-	if (revealEntry !== undefined && revealRow === undefined) return <MessageUnavailable />;
+	if (unrendered && !request?.dropAsk) return <MessageUnavailable />;
 	return (
 		<TranscriptContext value={shared}>
 			<SendersContext value={senders}>
@@ -515,6 +530,7 @@ function Conversation(
 							<ConversationPathReader paths={paths} where={mentions.where} />
 							<PictureViewer handle={pictures} urls={pictureUrls} finalFocus={finalFocus} />
 							<StepsSheet session={session} models={parts.models}>
+								{opening && opening.request === request && <RevealOpener open={opening.open} />}
 								{/* A named region (a labelled `section`), never a live region (`role="log"`): Elanor's Ticker and
 					    Marker announce a run's line and a marker themselves, and inside a live region they would be read
 					    twice. */}
@@ -550,6 +566,22 @@ function Conversation(
 			</SendersContext>
 		</TranscriptContext>
 	);
+}
+
+/** Open once, as if pressed, only when the list reached this visit's row. */
+function RevealOpener({ open }: { readonly open: RevealOpen }) {
+	const { session, conversation } = useTranscript();
+	const openSteps = useOpenSteps();
+	const openContext = useOpenContext();
+	useStepMark(session, conversation, open.kind === "steps" && openSteps ? open : undefined);
+	// The pane's callbacks can change when it opens. The request alone makes a new press.
+	const press = useEffectEvent((target: RevealOpen) => {
+		if (target.kind === "steps") openSteps?.({ conversation, run: target.run, step: target.step });
+		else
+			openContext?.({ conversation, entry: target.entry }, target.view === "summary" ? "pi.compaction" : "pi.reset");
+	});
+	useEffect(() => press(open), [open]);
+	return null;
 }
 
 /**

@@ -39,6 +39,7 @@ import { ToolCards } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels, Earlier } from "./conversation-model.ts";
 import { DetailLevel } from "./detail.ts";
+import { type StepMark, useRevealedStep } from "./entry-reveal.ts";
 import { WaitingLines } from "./in-place.ts";
 import { KnownMentions } from "./known-mentions.ts";
 import { ChipsProvider } from "./mention-chip.tsx";
@@ -231,14 +232,15 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 	// Never changed in place: a new array per change (Timeline takes a mutable one).
 	const [chosen, setChosen] = useState<string[]>();
 	const open = useMemo(() => chosen ?? (followed === undefined ? [] : [followed]), [chosen, followed]);
-	// A later press on the line at another step opens that one too.
-	const [pressed, setPressed] = useState(spot.step);
-	if (pressed !== spot.step) {
-		setPressed(spot.step);
+	// Repeating a reveal opens even the same step again. Expiry never overrides a reader's choice.
+	const mark = useRevealedStep(session, spot);
+	const [pressed, setPressed] = useState({ step: spot.step, mark });
+	if (pressed.step !== spot.step || (mark && pressed.mark !== mark)) {
+		setPressed({ step: spot.step, mark });
 		if (spot.step !== undefined && !open.includes(spot.step)) setChosen([...open, spot.step]);
 	}
 	const root = useRef<HTMLDivElement>(null);
-	useStepScroll(root, spot.step, steps.length + streaming.length);
+	useStepScroll(root, spot.step, mark, steps.length + streaming.length);
 	if (!known) return earlier === "start" ? <Said text={t("runGone")} /> : <FurtherBack earlier={earlier} />;
 	return (
 		<div ref={root} className={styles.steps} data-transcript-steps={spot.run} onCopy={copyWithMentions}>
@@ -315,17 +317,32 @@ function FurtherBack({ earlier }: { readonly earlier: Exclude<Earlier, "start"> 
  * Scrolls the view to the opened step `step` (its line near the view's top) when it shows and at each press, else to
  * its end; and keeps a view at its end there as steps come (`count`).
  */
-function useStepScroll(root: RefObject<HTMLDivElement | null>, step: string | undefined, count: number): void {
+function useStepScroll(
+	root: RefObject<HTMLDivElement | null>,
+	step: string | undefined,
+	mark: StepMark | undefined,
+	count: number,
+): void {
 	const atEnd = useRef(true);
+	const placed = useRef<string | undefined | null>(null);
 	useLayoutEffect(() => {
 		const element = root.current;
-		if (element === null) return;
+		// Expiring the mark only removes the halo; the reader may already have scrolled on.
+		if (element === null || (!mark && placed.current === step)) return;
+		placed.current = step;
 		const target =
 			step === undefined ? null : element.querySelector<HTMLElement>(`[data-step="${CSS.escape(step)}"]`);
 		if (target !== null) target.scrollIntoView({ block: "start" });
 		else element.lastElementChild?.lastElementChild?.scrollIntoView({ block: "end" });
 		atEnd.current = target === null;
-	}, [root, step]);
+		// Mark the element we scrolled to without passing a changing prop through every memoized step.
+		if (target && mark) {
+			target.dataset.revealEntry = String(mark.entry);
+			return () => {
+				delete target.dataset.revealEntry;
+			};
+		}
+	}, [root, step, mark]);
 	useLayoutEffect(() => {
 		const element = root.current;
 		if (element === null || count === 0) return;

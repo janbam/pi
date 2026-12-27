@@ -40,8 +40,8 @@ import {
 	defineDoc,
 	InboxDoc,
 	LiveDoc,
-	type SubmissionId,
-	type TaskId,
+	type LiveRun,
+	type RunFailure,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { messages } from "./messages.ts";
@@ -50,7 +50,7 @@ import { sessionsPlugin } from "./plugin.ts";
 /** Each Pi Roam Stop is counted before its abort, with the run it stopped if one ran or failed. */
 export const StopsDoc = defineDoc<{
 	count: number;
-	run?: { kind: "submission"; id: SubmissionId } | { kind: "task"; id: TaskId };
+	run?: ReturnType<typeof runKeyOf>;
 }>({
 	kind: sessionsPlugin.id("stops"),
 	version: 1,
@@ -136,6 +136,14 @@ export function workEnded() {
 	return forbidden("sessions: this session's work ended", { message: messages.message("workEnded") });
 }
 
+/** Generation tasks change during tool rounds. The run's first submission stays with it. */
+export function runKeyOf(run: LiveRun | RunFailure) {
+	const submission = run.inputs[0];
+	return submission !== undefined
+		? { kind: "submission" as const, id: submission }
+		: { kind: "task" as const, id: run.taskId };
+}
+
 /** `stopConversation`'s work on conversation `id`, under the stop's own `context`. */
 async function stopped(open: OpenHarness, id: ConversationId, context: Context): Promise<void> {
 	await open.durable.commit(async (tx) => {
@@ -143,10 +151,7 @@ async function stopped(open: OpenHarness, id: ConversationId, context: Context):
 		const stops = await tx.doc(StopsDoc, id);
 		stops.count++;
 		const run = live.run ?? live.runFailure;
-		const submission = run?.inputs[0];
-		// Generation tasks change during tool rounds. The run's first submission stays with it.
-		if (submission !== undefined) stops.run = { kind: "submission", id: submission };
-		else if (run !== undefined) stops.run = { kind: "task", id: run.taskId };
+		if (run !== undefined) stops.run = runKeyOf(run);
 		else delete stops.run;
 	}, context);
 	const { withdrawn } = await (await open.durable.conversation(id, context))!.abort(context);

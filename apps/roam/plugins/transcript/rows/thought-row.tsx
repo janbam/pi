@@ -4,21 +4,28 @@
 import { Collapsible, Text, Ticker } from "@earendil-works/elanor-react";
 import type { EpochMs } from "@earendil-works/pi-roam/v1";
 import { type AssistantMessage, type EntryRecord, ExpandMoreIcon } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ThoughtIcon, ThoughtWords } from "../call-words.tsx";
 import { answerOf } from "../content.ts";
 import { useTranscript } from "../transcript-context.ts";
 import styles from "./rows.module.css";
 
-/** Answer `entry`'s thinking, open at first with `open` (keyed by it: `open` never changes for one mount). */
+/** Answer `entry`'s thinking, open at first with `open` (keyed by it), and opened whenever a reveal `expand` asks for it. */
 export function ThoughtRow(props: {
 	readonly entry: EntryRecord;
 	readonly open: boolean;
 	readonly answeredAt: EpochMs | undefined;
+	readonly expand?: object | undefined;
 }) {
-	const { entry, open, answeredAt } = props;
+	const { entry, open, answeredAt, expand } = props;
 	const { shown } = useTranscript();
 	const root = useRef<HTMLDivElement>(null);
+	const [isOpen, setIsOpen] = useState(open || expand !== undefined);
+	const [expandedFor, setExpandedFor] = useState(expand);
+	if (expand !== undefined && expand !== expandedFor) {
+		setExpandedFor(expand);
+		if (!isOpen) setIsOpen(true);
+	}
 	useEffect(
 		() => (answeredAt === undefined || root.current === null ? undefined : shown.watch(root.current, answeredAt)),
 		[shown, answeredAt],
@@ -26,7 +33,7 @@ export function ThoughtRow(props: {
 	return (
 		// Its host keys it by its first state (`row-view.tsx`): the reader's level changed, the whole row mounts anew
 		// (open or closed with it), and its watch with it.
-		<Collapsible.Root ref={root} defaultOpen={open} className={styles.thoughtRow}>
+		<Collapsible.Root ref={root} open={isOpen} onOpenChange={setIsOpen} className={styles.thoughtRow}>
 			<Ticker.Root active={false} live={false}>
 				<Ticker.Line
 					className={styles.line}

@@ -16,6 +16,7 @@ import { InboxDoc } from "@earendil-works/pi-durable";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
+	contribute,
 	defineFacet,
 	type JsonValue,
 	obj,
@@ -220,33 +221,6 @@ async function sources() {
 	const settings = await h.host.registry(SessionSettings, context);
 	const harness = await h.host.registry(SessionHarness, context);
 	return { settings, harness, given: undefined as never };
-}
-
-/**
- * A stand-in for the worker's settings `from`, whose main conversation becomes `to` between a look at them (a watch) and
- * the commit that asks once more (`value`): what a switch of versions does by chance. `readied`: the main conversation at
- * each wait for the harness to have the settings applied.
- */
-function movingMain(from: KnownSettings, to: ConversationKey) {
-	let shown = from;
-	let target = to;
-	const settings = {
-		get value() {
-			shown = { ...shown, main: target };
-			return shown;
-		},
-		watch: async () => ({ value: shown, stop: async () => {} }),
-	};
-	const readied: ConversationKey[] = [];
-	const ready = async () => void readied.push(shown.main);
-	return {
-		settings: settings as never,
-		harness: { value: { ready } } as never,
-		readied,
-		to: (key: ConversationKey) => {
-			target = key;
-		},
-	};
 }
 
 /** The session's subagents' rows on A (the registry), by name. */
@@ -1225,47 +1199,109 @@ describe("reports, the edges", () => {
 	});
 
 	it("a subagent's message to the main agent goes to the version shown when it is written, never to the one just left", async () => {
-		routed([
-			[/spawn a mover/, () => subagent("spawn", { name: "mover", task: "Move along" })],
-			[/Move along/, say("Moved.")],
-		]);
-		await h.ask("spawn a mover", context);
-		await carriersDone();
-		const mover = conversationId((await registry()).get("mover")!);
-		const open = await h.harness(context);
-		const branch = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
-		const real = await sources();
-		const { settings, harness, readied } = movingMain(
-			real.settings.value as KnownSettings,
-			conversationKey(branch.id),
-		);
-		const moving = { ...real, settings, harness } as never;
-		const admitted: ConversationId[] = [];
-		const tool = toolOf("send", open.objects!, moving, carrier(moving));
-		const api = {
-			conversationId: mover,
-			taskId: 1,
-			commit: (change: never, ctx: typeof context) => open.durable.commit(change, ctx),
-			// The submission's id, as Durable answers it.
-			conversation: async (id: ConversationId) => ({ admit: async () => admitted.push(id) }),
-		};
-		await tool.execute({ to: "main", message: "On my way" } as never, api as never, context);
-		assert.deepEqual(admitted, [branch.id]);
-		assert.equal(readied.at(-1), conversationKey(branch.id), "the model chosen applied there first");
+		const world = await harnessWorld(context, {
+			settings: SETTINGS,
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+		});
+		try {
+			const open = await world.harness(context);
+			await open.ready(context);
+			const branch = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+			const mover = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+			const withMover: KnownSettings = {
+				...SETTINGS,
+				conversations: new Map([[conversationKey(mover.id), { name: "mover" }]]),
+			};
+			world.settle(withMover);
+			const settingsReg = await world.host.registry(SessionSettings, context);
+			const subagentSources = {
+				settings: settingsReg,
+				harness: { value: open } as never,
+				given: undefined as never,
+			};
+			const admitted: ConversationId[] = [];
+			const tool = toolOf("send", open.objects!, subagentSources, carrier(subagentSources));
+			let flipped = false;
+			const api = {
+				conversationId: mover.id,
+				taskId: 1,
+				commit: (change: never, ctx: typeof context) => open.durable.commit(change, ctx),
+				// Flip main (with a new thinking level) after the first `prepare` lookup so `open.place` retries and readies `branch`.
+				conversation: async (id: ConversationId) => {
+					if (!flipped) {
+						flipped = true;
+						world.settle({
+							...withMover,
+							main: conversationKey(branch.id),
+							conversations: new Map([
+								...withMover.conversations,
+								[conversationKey(branch.id), { model: { ...SETTINGS.model!, thinking: "high" } }],
+							]),
+						});
+					}
+					return { admit: async () => admitted.push(id) };
+				},
+			};
+			await tool.execute({ to: "main", message: "On my way" } as never, api as never, context);
+			assert.deepEqual(admitted, [branch.id]);
+			assert.equal(
+				(await (await open.durable.conversation(branch.id, context))!.agent(context)).thinkingLevel,
+				"high",
+				"the model chosen applied there first",
+			);
+		} finally {
+			await world.close(context);
+		}
 	});
 
 	it("a subagent's report goes to the version shown when it is written, never to the one just left nor nowhere", async () => {
-		// Through Durable's scheduler, which faults a task that comes back without progress; the settings a stand-in.
-		const moving = movingMain(SETTINGS, ids.conversation("2"));
-		const Carrier = carrier({ settings: moving.settings, harness: moving.harness, given: undefined as never });
-		const facet = defineFacet((_host, self) =>
-			self.contribute(HarnessPlugins, [defineExtension({ name: "test.carrier", tasks: [Carrier] })]),
-		);
+		// Through Durable's scheduler and the real `open.place`, flipping `world.settle` mid-report.
+		let flipped = false;
+		let targetKey: ConversationKey | undefined;
+		let settleMain: ((key: ConversationKey) => void) | undefined;
+		let Carrier!: ReturnType<typeof carrier>;
+		const facet = defineFacet((host) => {
+			contribute(host, "test.carrier", (self) => {
+				const settings = self.registry(SessionSettings);
+				const harness = self.registry(SessionHarness);
+				const tracked = {
+					get value() {
+						const open = harness.value;
+						if (open === undefined) return undefined;
+						return {
+							...open,
+							place: <T>(options: Parameters<typeof open.place<T>>[0], ctx: typeof context) =>
+								open.place(
+									{
+										...options,
+										prepare: async (key, pctx) => {
+											await options.prepare?.(key, pctx);
+											if (!flipped && targetKey !== undefined) {
+												flipped = true;
+												settleMain?.(targetKey);
+											}
+										},
+									},
+									ctx,
+								),
+						};
+					},
+				};
+				Carrier = carrier({ settings, harness: tracked as never, given: undefined as never });
+				self.contribute(HarnessPlugins, [defineExtension({ name: "test.carrier", tasks: [Carrier] })]);
+			});
+		});
 		const world = await harnessWorld(context, {
 			settings: SETTINGS,
 			facets: [{ name: "test.plugin", facet }],
 			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
 		});
+		settleMain = (key) =>
+			world.settle({
+				...SETTINGS,
+				main: key,
+				conversations: new Map([[key, { model: { ...SETTINGS.model!, thinking: "high" } }]]),
+			});
 		try {
 			const open = await world.harness(context);
 			await open.ready(context);
@@ -1273,7 +1309,7 @@ describe("reports, the edges", () => {
 			const ownerless = { ownership: { kind: "ownerless" } } as const;
 			const shown = await open.durable.createConversation(ownerless, context);
 			const child = await open.durable.createConversation(ownerless, context);
-			moving.to(conversationKey(shown.id));
+			targetKey = conversationKey(shown.id);
 			const author = { kind: "conversation", conversation: SETTINGS.main, name: "main", main: true } as const;
 			const task = await open.durable.commit(
 				(tx) =>
@@ -1291,7 +1327,11 @@ describe("reports, the edges", () => {
 				return items.filter((entry) => inputAuthor(entry)?.kind === "subagent").length;
 			};
 			assert.equal(await reports(shown.id), 1);
-			assert.equal(moving.readied.at(-1), conversationKey(shown.id), "the model chosen applied there first");
+			assert.equal(
+				(await (await open.durable.conversation(shown.id, context))!.agent(context)).thinkingLevel,
+				"high",
+				"the model chosen applied there first",
+			);
 			assert.equal(await reports(ROOT_CONVERSATION_ID), 0);
 		} finally {
 			await world.close(context);

@@ -193,6 +193,16 @@ export const Recent = sessionsPlugin.table("recent", {
 	indexes: { by_used: ["person", "machine", "usedAt", "folder"] },
 });
 
+/**
+ * Sessions whose worker has taken ownership of `main` via `MainDoc` (reported through `OwnAgent.report`): plain
+ * `AgentKind.setMain` is refused for these so a legacy call is never silently undone by the next report.
+ */
+export const MainOwned = sessionsPlugin.table("main-owned", {
+	version: 1,
+	columns: { agentThing: AgentThingId },
+	key: ["agentThing"],
+});
+
 /** How many recent folders a person keeps per machine: what the picker's Recent shows. */
 export const RECENT_FOLDERS = 5;
 

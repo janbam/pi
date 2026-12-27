@@ -1,0 +1,473 @@
+// Safe move of a session's main conversation (`MainLine`, target §9): one serialized operation per session worker.
+// The worker's Durable `MainDoc` owns `main`, and the server follows via `OwnAgent.report`. Every move is ONE Durable
+// commit: re-check preconditions, copy `from`'s model/thinking/compaction onto `to`, transfer queued inputs with
+// optional `first` and start `to`'s run (`transferInbox`), carry unheard chat, abort-mark any stopped left run (or
+// record a self-moving run in `leaving` for the `afterTools` net), and write `MainDoc` and `MainMoveDoneDoc`.
+
+import {
+	awaitWithContext,
+	type Context,
+	type Ctx,
+	contribute,
+	epochNow,
+	epochPlus,
+	type FacetHost,
+	forbidden,
+	invalid,
+	type PiRoamPrincipal,
+	type RegistryValue,
+	reportError,
+	type SessionId,
+	until,
+	untilAborted,
+	withAbortSignal,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
+import {
+	type ConversationKey,
+	conversationId,
+	conversationKey,
+	type DrawnEntry,
+	type ExpandedMention,
+	type InputAuthor,
+	inputDraft,
+} from "@earendil-works/pi-roam/v1/harness";
+import {
+	AgentDoc,
+	configure,
+	defineDocFamily,
+	defineExtension,
+	defineTask,
+	type EntryId,
+	GenerationTask,
+	hook,
+	hookTask,
+	type InputSubmissionDraft,
+	LiveDoc,
+	type TaskId,
+	type Tx,
+	WorkerRuntime,
+} from "@earendil-works/pi-roam/v1/worker";
+import {
+	HarnessPlugins,
+	type LeftRun,
+	MainDoc,
+	type MainState,
+	type OpenHarness,
+	RESERVED_ENTRY_KINDS,
+	SessionHarness,
+	SessionSettings,
+} from "@earendil-works/pi-roam/v1/worker/harness";
+import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
+import { authorOf, said } from "./agent-conversation.ts";
+import { primeChat, takeChatDigestInTx, transferChatInTx } from "./chat.ts";
+import { AgentConversation, type SendPart } from "./contract.ts";
+import { sessionsPlugin } from "./plugin.ts";
+import { runKeyOf, StopsDoc } from "./stop.ts";
+
+/** Where a move takes the session's main conversation. */
+export type MoveTarget =
+	| { readonly kind: "existing"; readonly conversation: ConversationKey }
+	| { readonly kind: "fork"; readonly conversation: ConversationKey; readonly at: EntryId }
+	| { readonly kind: "fresh" };
+
+/** Optional first input placed on the destination line once it becomes main (before any moved queued inputs). */
+export type MoveInput =
+	| { readonly kind: "person"; readonly parts: readonly SendPart[] }
+	| {
+			readonly kind: "input";
+			readonly text: string;
+			readonly author: InputAuthor;
+			readonly entry?: DrawnEntry;
+	  };
+
+/**
+ * How a move handles an active run on the line being left.
+ * `stop` marks the run aborted in the move commit and returns once committed; a tool that ignores its abort signal may
+ * still be running.
+ * `terminate` is for direct tools only (code-mode calls have their own nested task id and are refused as `not_alone`).
+ */
+export type MoveRunningPolicy =
+	| { readonly kind: "refuse" }
+	| { readonly kind: "stop" }
+	| { readonly kind: "terminate"; readonly taskId: TaskId };
+
+/** Request to move the session's main conversation. */
+export type MoveMainRequest = {
+	readonly requestId: string;
+	readonly to: MoveTarget;
+	readonly input?: MoveInput;
+	readonly onRunning: MoveRunningPolicy;
+	readonly from?: ConversationKey;
+	readonly follow?: true;
+};
+
+/** Distinguishable refusal reasons returned by `MainMover.move`. */
+export type MoveRefusalReason =
+	| "working"
+	| "main_changed"
+	| "not_alone"
+	| "not_running"
+	| "target_running"
+	| "invalid_target"
+	| "ended";
+
+/** Outcome of `MainMover.move`. */
+export type MoveMainResult =
+	| {
+			readonly kind: "moved";
+			readonly conversation: ConversationKey;
+			readonly from: ConversationKey;
+			readonly replayed: boolean;
+	  }
+	| { readonly kind: "refused"; readonly reason: MoveRefusalReason; readonly main: ConversationKey };
+
+/** One safe move of the session's main conversation (served via `MainLine`). */
+export type MainMover = { move(request: MoveMainRequest, ctx: Ctx<PiRoamPrincipal>): Promise<MoveMainResult> };
+
+/** The session worker's single serialized main-line mover. */
+export const MainLine = sessionsPlugin.registry<MainMover, MainMover | undefined>("main-line", { version: 1 });
+
+/** Bound for mention expansion on a person's `MoveInput` (matches `OpenHarness.submit`). */
+const EXPAND_MS = 10_000;
+
+/** Per-`requestId` completion record so `MainDoc` stays bounded while repeating any move returns the same line. */
+const MainMoveDoneDoc = defineDocFamily<
+	{ readonly from: ConversationKey; readonly to: ConversationKey },
+	{ readonly from: ConversationKey; readonly to: ConversationKey }
+>({
+	kind: sessionsPlugin.id("main-move-done"),
+	version: 1,
+	family: true,
+	scope: "session",
+	initial: (seed) => ({ from: seed.from, to: seed.to }),
+	checkpointWhen: () => true,
+});
+
+/** `afterTools` hook task that terminates a run left behind by a self-transition even if the tool threw. */
+const TerminateLeftRun = defineTask<LeftRun, { readonly phase: "end" }, { readonly terminate: true }>({
+	name: sessionsPlugin.id("terminate-left-run"),
+	version: 1,
+	initial: () => ({ phase: "end" }),
+	phases: {
+		end: (task, runtime, ctx) =>
+			runtime.commit(async (tx) => {
+				const doc = await tx.doc(MainDoc);
+				const at = doc.leaving.findIndex((e) => e.task === task.input.task);
+				if (at >= 0) doc.leaving.splice(at, 1);
+				return { status: "terminal", outcome: { status: "completed", result: { terminate: true } } };
+			}, ctx),
+	},
+	abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+});
+
+type PreparedInput =
+	| { readonly kind: "draft"; readonly draft: InputSubmissionDraft }
+	| {
+			readonly kind: "person";
+			readonly author: InputAuthor;
+			readonly text: string;
+			readonly mentions: readonly ExpandedMention[];
+			readonly requestId: string;
+	  };
+
+/** Serves `MainLine` and its `afterTools` termination safety net on `host`. */
+export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
+	host.serve(MainLine, { compose: (table) => table[0]?.value });
+	contribute(host, sessionsPlugin.id("main-line"), (self) => {
+		const runtime = self.registry(WorkerRuntime);
+		const harnesses = self.registry(SessionHarness);
+		const settings = self.registry(SessionSettings);
+		let tail: Promise<void> = Promise.resolve();
+		const live = Promise.withResolvers<Context>();
+
+		// Safety net for Guarantee 6: zero storage reads on never-moved sessions.
+		self.contribute(HarnessPlugins, [
+			defineExtension({
+				name: sessionsPlugin.id("main-move-net"),
+				tasks: [TerminateLeftRun],
+				hooks: [
+					hook(GenerationTask, {
+						afterTools: async (_assistant, _results, api, ctx) => {
+							const open = harnesses.value;
+							if (open === undefined || !open.hasMainDoc()) return undefined;
+							const main = await api.snapshot(MainDoc, ctx);
+							if (main === undefined || main.main === null || main.leaving.length === 0) return undefined;
+							// This same generation task runs afterTools before another tool round can begin.
+							const task = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.taskId;
+							const key = conversationKey(api.conversationId);
+							const match = main.leaving.find((e) => e.conversation === key && e.task === task);
+							return match === undefined ? undefined : { tasks: [hookTask(TerminateLeftRun, match)] };
+						},
+					}),
+				],
+			}),
+		]);
+
+		self.onLive(async (ctx) => {
+			live.resolve(ctx);
+			await untilAborted(ctx);
+		});
+
+		const endedRefusal = (open: OpenHarness): MoveMainResult => ({
+			kind: "refused",
+			reason: "ended",
+			main:
+				open.localMain.value ?? (settings.value?.known === true ? settings.value.main : ("1" as ConversationKey)),
+		});
+
+		const isEnded = (open: OpenHarness): boolean => open.closing || settings.value?.ended === true;
+
+		self.contribute(MainLine, {
+			move: async (request, ctx) => {
+				// Use the facet's own live context and its retirement signal so a retired mover never commits.
+				const ownCtx = await awaitWithContext(live.promise, ctx);
+				ownCtx.abortSignal?.throwIfAborted();
+				const workCtx = ownCtx.abortSignal === undefined ? ctx : withAbortSignal(ownCtx.abortSignal, ctx);
+
+				const prev = tail;
+				let release!: () => void;
+				const slot = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+				tail = prev.then(() => slot);
+				let committed: Promise<MoveMainResult> | undefined;
+				try {
+					await awaitWithContext(prev, workCtx);
+					workCtx.abortSignal?.throwIfAborted();
+					const open = (await until(harnesses, (v) => v !== undefined, workCtx))!;
+					if (isEnded(open)) return endedRefusal(open);
+
+					// Idempotency check before creating any fork or fresh line.
+					const done = await open.durable.snapshot(MainMoveDoneDoc, request.requestId, workCtx);
+					if (done !== undefined) return { kind: "moved", conversation: done.to, from: done.from, replayed: true };
+
+					await open.ready(workCtx);
+					workCtx.abortSignal?.throwIfAborted();
+					if (isEnded(open)) return endedRefusal(open);
+
+					const from = await open.main(workCtx);
+					if (request.from !== undefined && request.from !== from) {
+						return { kind: "refused", reason: "main_changed", main: from };
+					}
+					if (request.onRunning.kind !== "stop") {
+						const reason = checkRunningLive(
+							await open.durable.snapshot(LiveDoc, conversationId(from), workCtx),
+							request.onRunning,
+						);
+						if (reason !== undefined) return { kind: "refused", reason, main: from };
+					}
+
+					const prepared =
+						request.input === undefined
+							? undefined
+							: await prepareInput(open, runtime.value.session, from, request, ctx);
+					workCtx.abortSignal?.throwIfAborted();
+
+					// Step 1 ("Before"): create a fork or fresh destination line; existing targets are validated in the commit.
+					let toKey: ConversationKey;
+					if (request.to.kind === "existing") {
+						toKey = request.to.conversation;
+					} else {
+						const created = await createTarget(open, request.to, workCtx);
+						if (created === undefined) return { kind: "refused", reason: "invalid_target", main: from };
+						toKey = created;
+					}
+
+					await primeChat(open, conversationId(from), workCtx);
+					workCtx.abortSignal?.throwIfAborted();
+
+					// Step 2: run the commit under the facet's own context; caller abort cannot release the slot until it settles.
+					committed = commitMove(open, settings, from, toKey, request, prepared, ownCtx).then((result) => {
+						if (result.kind === "moved") open.durable.resume();
+						return result;
+					});
+					committed.finally(release).catch((error: unknown) => {
+						if (workCtx.abortSignal?.aborted === true && ownCtx.abortSignal?.aborted !== true) {
+							reportError("sessions: a move", error, workCtx);
+						}
+					});
+					return await awaitWithContext(committed, workCtx);
+				} finally {
+					if (committed === undefined) release();
+				}
+			},
+		});
+	});
+}
+
+/** Creates a `fresh` or `fork` destination line; the move commit configures it (`undefined`: invalid fork source or entry). */
+async function createTarget(
+	open: OpenHarness,
+	to: Exclude<MoveTarget, { readonly kind: "existing" }>,
+	ctx: Context,
+): Promise<ConversationKey | undefined> {
+	if (to.kind === "fresh") {
+		const created = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, ctx);
+		return conversationKey(created.id);
+	}
+	const sourceId = conversationId(to.conversation);
+	const source = await open.durable.conversation(sourceId, ctx);
+	const sourceRec =
+		source === undefined ? undefined : await open.durable.commit((tx) => tx.conversation(sourceId), ctx);
+	if (source === undefined || sourceRec?.owner !== undefined) return undefined;
+	const found = (await source.entries({ minEntryId: to.at, maxEntryId: to.at }, 1, undefined, ctx)).items[0];
+	if (found === undefined) return undefined;
+	const forked = await source.fork(to.at, { ownership: { kind: "ownerless" } }, ctx);
+	return conversationKey(forked.id);
+}
+
+/** Single atomic Durable commit: preconditions, agent copy, `transferInbox`, chat transfer, `MainDoc`, and `MainMoveDoneDoc`. */
+async function commitMove(
+	open: OpenHarness,
+	settings: RegistryValue<SessionSettings | undefined | null>,
+	preparedFrom: ConversationKey,
+	to: ConversationKey,
+	request: MoveMainRequest,
+	prepared: PreparedInput | undefined,
+	ctx: Context,
+): Promise<MoveMainResult> {
+	const toId = conversationId(to);
+	return open.durable.commit(async (tx) => {
+		// Table reads before any table write: verify destination exists and is ownerless, and read any task to abort.
+		const targetRecord = await tx.conversation(toId);
+		const rawMain = open.hasMainDoc() ? await tx.doc(MainDoc) : undefined;
+		const liveSettings = settings.value;
+		const currentMain = rawMain?.main ?? (liveSettings?.known === true ? liveSettings.main : preparedFrom);
+		if (open.closing || liveSettings?.ended === true) {
+			return { kind: "refused", reason: "ended", main: currentMain };
+		}
+		// Never commit from a different line than the one input and chat were prepared on (even if `request.from` was omitted).
+		if (currentMain !== preparedFrom) {
+			return { kind: "refused", reason: "main_changed", main: currentMain };
+		}
+		const from = preparedFrom;
+		const fromId = conversationId(from);
+
+		if (targetRecord === undefined || targetRecord.owner !== undefined)
+			return { kind: "refused", reason: "invalid_target", main: from };
+		if (to === from) {
+			if (request.input !== undefined) return { kind: "refused", reason: "invalid_target", main: from };
+			// Record same-line no-op under `requestId` so a later retry after another move replays instead of moving back;
+			// leaves `MainDoc` untouched.
+			await tx.doc(MainMoveDoneDoc, request.requestId, { from, to: from });
+			return { kind: "moved", conversation: from, from, replayed: false };
+		}
+
+		const fromLive = await tx.doc(LiveDoc, fromId);
+		const runProblem = checkRunningLive(fromLive, request.onRunning);
+		if (runProblem !== undefined) return { kind: "refused", reason: runProblem, main: from };
+		// A run still stopping won't start another boundary for the inputs we would move onto it.
+		if ((await tx.doc(LiveDoc, toId)).run !== undefined)
+			return { kind: "refused", reason: "target_running", main: from };
+		const stopTaskId =
+			fromLive.run !== undefined && request.onRunning.kind === "stop" ? fromLive.run.taskId : undefined;
+		if (stopTaskId !== undefined) await tx.task(stopTaskId);
+
+		// Copy `from`'s model, thinking level, and compaction onto `to` (pure doc write) before starting `to`'s run.
+		const fromAgent = await tx.doc(AgentDoc, fromId);
+		await configure(tx, toId, {
+			model: fromAgent.model === undefined ? null : { ...fromAgent.model },
+			thinkingLevel: fromAgent.thinkingLevel ?? null,
+			compaction: fromAgent.compaction === undefined ? null : { ...fromAgent.compaction },
+		});
+
+		// Take unheard chat atomically inside the move commit for a person's first input, or transfer it to `to`.
+		let firstDraft: InputSubmissionDraft | undefined;
+		if (prepared?.kind === "person") {
+			const digest = await takeChatDigestInTx(tx, open, fromId);
+			firstDraft = {
+				...inputDraft(prepared.author, prepared.text, prepared.mentions, undefined, digest),
+				requestId: prepared.requestId,
+				whenBusy: "steer",
+			};
+		} else if (prepared?.kind === "draft") {
+			firstDraft = prepared.draft;
+		}
+
+		await open.durable.transferInbox(tx, fromId, toId, firstDraft === undefined ? undefined : { first: firstDraft });
+		if (prepared?.kind !== "person") await transferChatInTx(tx, open, fromId, toId);
+
+		// Mark the left run aborted inside this same commit so it can neither cross another boundary nor resume after crash.
+		if (stopTaskId !== undefined) {
+			const runKey = runKeyOf(fromLive.run!);
+			await open.durable.markTaskAborted(tx, stopTaskId);
+			const stops = await tx.doc(StopsDoc, fromId);
+			stops.count++;
+			stops.run = runKey;
+		}
+
+		// Mark `MainDoc` present synchronously before staging it so concurrent commits gate on it under group commit.
+		open.markMainDoc();
+		const doc = await tx.doc(MainDoc);
+		await pruneStaleLeaving(tx, doc);
+		doc.main = to;
+		if (!doc.past.includes(from)) doc.past.push(from);
+		delete doc.follows[to];
+		if (request.follow === true) doc.follows[from] = to;
+		else delete doc.follows[from];
+		if (request.onRunning.kind === "terminate") doc.leaving.push({ conversation: from, task: fromLive.run!.taskId });
+
+		await tx.doc(MainMoveDoneDoc, request.requestId, { from, to });
+		return { kind: "moved", conversation: to, from, replayed: false };
+	}, ctx);
+}
+
+/** Checks `onRunning` policy against a `LiveDoc` value (`undefined`: idle). */
+function checkRunningLive(
+	live: { readonly run?: unknown; readonly tools?: readonly { readonly taskId?: TaskId }[] } | undefined,
+	policy: MoveRunningPolicy,
+): MoveRefusalReason | undefined {
+	if (policy.kind === "refuse") return live?.run === undefined ? undefined : "working";
+	if (policy.kind === "stop") return undefined;
+	if (live?.run === undefined) return "not_running";
+	const tools = live.tools ?? [];
+	return tools.length === 1 && tools[0]?.taskId === policy.taskId ? undefined : "not_alone";
+}
+
+/** Validates and prepares `request.input` (ticks, mention expansion, and image fitting; chat is taken at commit). */
+async function prepareInput(
+	open: OpenHarness,
+	session: SessionId,
+	from: ConversationKey,
+	request: MoveMainRequest,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<PreparedInput> {
+	const input = request.input!;
+	const inputRequestId = `move:${request.requestId}`;
+	if (input.kind === "input") {
+		if (input.entry !== undefined && RESERVED_ENTRY_KINDS.has(input.entry.kind)) {
+			throw invalid("args", `sessions: ${input.entry.kind} is an entry kind the transcript draws itself`);
+		}
+		const draft = inputDraft(input.author, input.text, [], input.entry);
+		return {
+			kind: "draft",
+			draft: { ...draft, requestId: inputRequestId, whenBusy: "steer" },
+		};
+	}
+
+	const author = authorOf(ctx.principal);
+	const feed = await ctx.get(AgentConversation, { session, conversation: from });
+	if ((request.onRunning.kind === "stop" ? withTicks(feed, "send", "stop") : withTicks(feed, "send")) === undefined) {
+		throw forbidden("sessions: sending here takes Send (and Stop when stopping a run)");
+	}
+	const { text, mentions } = said(input.parts);
+	const deadline = epochPlus(epochNow(), EXPAND_MS);
+	const expanded =
+		mentions.length === 0 && !text.startsWith("/")
+			? { text, mentions: [] as readonly ExpandedMention[] }
+			: await (await ctx.get(Expansion, {})).expand({ conversation: from, text, mentions, deadline }, ctx);
+	const fitted = await open.fitMentions(from, expanded.mentions, ctx);
+	return { kind: "person", author, text: expanded.text, mentions: fitted, requestId: inputRequestId };
+}
+
+/** Removes any `leaving` entries whose runs have already finished or been replaced by a different run. */
+async function pruneStaleLeaving(tx: Tx, doc: MainState): Promise<void> {
+	if (doc.leaving.length === 0) return;
+	const kept: LeftRun[] = [];
+	for (const each of doc.leaving) {
+		const live = await tx.doc(LiveDoc, conversationId(each.conversation));
+		if (live.run?.taskId === each.task) kept.push(each);
+	}
+	if (kept.length !== doc.leaving.length) doc.leaving.splice(0, doc.leaving.length, ...kept);
+}

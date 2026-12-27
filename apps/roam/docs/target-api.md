@@ -2182,8 +2182,7 @@ inputDraft({ kind: "person", person: "p1", name: "Anna" }, "check the build", []
   answers (`answer({ conversation?, entries? })`: among its newest `entries` entries, 1 by default and at most 100,
   oldest first, with whether it works, read in one commit) and a Stop (`stop({ conversation? })`: a person's Stop when a
   run is under way, once the harness is ready, counted, people's queued messages kept for their composers; `{ stopped:
-  false }` and nothing counted when none runs). Every call is refused once the session's work ended, and an input named
-  to a version of the session nobody is shown (sessions.md, "The main conversation"). A webhook:
+  false }` and nothing counted when none runs). Every call is refused once the session's work ended. An input naming a version nobody is shown is refused unless a `MainLine` move forwards it or, with `setMain`, it is the version's first input (sessions.md, "The main conversation"). A webhook:
 
   ```ts
   await runtime.value.host.root(async (root) =>          // ServerRuntime's host: as the server
@@ -4010,7 +4009,7 @@ checked there, for people and agents alike. Reading A never starts the worker.
 implement: ({ thing, workspace, caller, self }) => {               // A's one workspace is S
   const store = self.get(AgentStore, {});
   const runtime = self.registry(ServerRuntime);
-  // the desired columns alone (`reads`): a report, which writes the observed ones, runs it not again
+  // the desired columns alone (`reads`): a report of activity alone does not run it again
   const row = self.liveQuery(store.desired.one, { agentThing: thing }, { first: 1 });
   return {
     conversations: self.list("conversations", [[store.conversations.ofAgentThing, { agentThing: thing }]]).value, // whole
@@ -4026,8 +4025,7 @@ implement: ({ thing, workspace, caller, self }) => {               // A's one wo
 ```
 
 - **Desired and observed stay apart.** `settings`, `model`, `location` are what people and agents chose, on the server.
-  `conversations` is what the worker reported (run states, the model each conversation actually used). A report never
-  writes a setting (nor the `archived` flag); the worker follows the settings.
+  `conversations` is what the worker reported (run states, the model each conversation actually used). The worker follows the settings. A report that moves main carries the old main's choices over; activity alone changes neither settings nor `archived`.
 - **Reports** go through `OwnAgent { session }`, an object admitted for worker S only: `report({ kind: "whole", ... })`
   or `report({ kind: "changes", ... })`, carrying run states, the conversations, the newest message's and newest final
   answer's times (`lastMessageAt`, an input or a final answer, never a run's step; `answeredAt`: both only forward), the
@@ -4053,35 +4051,30 @@ implement: ({ thing, workspace, caller, self }) => {               // A's one wo
 
 ### Who is main
 
-Problem: a switch of the session's tree or an edit and resend (not built yet:
-[ERNDL-1632 Forks and the session tree](https://linear.app/earendil/issue/ERNDL-1632)) makes a Durable fork of the main conversation, which gets
-a new id, so "main" moves off conversation 1. Rule: the main conversation is a choice on the agent thing, like a
-conversation's model or location: A's `main` (stored on A's row, the server the one writer; Durable's root at the
-session's make, and for sessions stored without it), changed with `setMain` (Configure; the tree's switch of ERNDL-1632 is to call it).
-Nothing stores another id for it, and nothing reads conversation 1 as main.
+An edit can fork the conversation, so main starts at Durable's root but does not have a fixed id. Use one writer per session. With `MainLine` (`/v1/worker/sessions`), the worker commits main in `MainDoc` together with the transfer of queued inputs and reports it to the server. A's `main` and the session summary follow; once the server receives that report, it refuses `setMain`. In sessions using `setMain` (Configure) instead, A's `main` is authoritative. See [The main conversation](sessions.md#the-main-conversation).
 
 ```ts
 agent.main.value                                      // the server, a tool (A's `main`; `null` while A's row isn't read)
 useMainConversation(session)                          // a page: the session's summary's `main` (`/v1/web/sessions`)
-settings.main                                         // the worker: `SessionSettings.main`, followed from A
+await open.main(context)                              // worker: OpenHarness reads MainDoc, else SessionSettings.main
 await topLevel(api, context)                          // "is the caller a subagent": its record's owner, never its id
 ```
 
-- **On the worker** the sessions plugin publishes A's `main` in `SessionSettings`, as it publishes the conversations'
+- **On the worker** the sessions plugin publishes `main` in `SessionSettings`, as it publishes the conversations'
   models and locations: a send without a conversation goes to it, the session's model goes into it while it has none,
   the session's location is its, the reporter follows and reports it, and the session is named from its first input.
-- **On the server and the page** a choice for the main conversation is taken before any report names it, a move of it
+  The send checks main at placement, even before `SessionSettings` has caught up with a `MainLine` move.
+- **On the server and the page** a choice for the main conversation is taken before any report names it, a move of its location
   moves the session's default and a model for it is the session's default too (the store decides, by A's `main` in the
   write, one write for both), and the session's views draw it
   (`useMainConversation`: the session's summary's `main`, read with the session's own hold, never through A, which
   takes a list and then A; their loading rows until the session's hold answers, so no other conversation's transcript
   is ever drawn in its place; a session no report has summarized yet has the root as main, and `setMain` publishes
-  the summary).
+  the summary). A change of main carries the old main's choices to the new one and publishes the summary.
 - **Top-level by its record:** what only the session's top-level conversations may do (`scope: "main"`, the session's
   own fields of `pi__sessions__session__configure`) checks the calling conversation's record (`owner` unset), never its id.
 - A fork of the main conversation gets a new id, its own inbox, `pi.usage` and `pi.provider`, and Durable copies no
-  task: the subagents' anchors and carriers stay where they were made, and their reports go to the main conversation
-  A names when they deliver. A whole-session fork (a new session) takes no subagents with it.
+  task: the subagents' anchors and carriers stay where they were made, and their reports go to the worker's main conversation at delivery. A whole-session fork (a new session) takes no subagents with it.
 
 ### Subagents
 
@@ -4129,7 +4122,7 @@ tools.pi__subagents__tools__list({ archived })       // { agents, tools }: tools
   by a carrier, a background task of the sender's conversation (a spawn's, of its anchor): it submits the message (a
   steer, `onAbort: "keep"`) and parks on the submission's settlement (`notify`). Sent without `wait`, its answer comes
   back to whoever sent the message: the carrier reports what it came to, as a steer, `onAbort: "keep"`, to the sender
-  (the main agent's message: to the main conversation A names then), in the commit that ends it (a replay after a
+  (the main agent's message: to main at placement), in the commit that ends it (a replay after a
   restart reports nothing twice), as an input by the subagent (`<sender kind="subagent" …
   outcome="answered|failed|stopped"/>`). An archived sender gets it written into its transcript, starting no run and
   not restoring it: its model reads it with its next input. A message to the main agent needs no carrier. An answered
