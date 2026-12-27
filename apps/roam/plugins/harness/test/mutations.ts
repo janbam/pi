@@ -613,7 +613,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an input named to a version nobody is shown is refused at its write",
 		file: `${H}/place.ts`,
-		find: '\t\t\t\tawait refuseUnshown(settings.value, tx, conversationId(options.conversation), options.requestId ?? "");\n',
+		find: '\t\t\t\t\tawait refuseUnshown(settings.value, tx, conversationId(named), options.requestId ?? "");\n',
 		replace: "",
 		tests: RUNTIME,
 	},

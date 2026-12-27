@@ -2186,194 +2186,358 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		assert.equal(termModelCallsAfterCrash, 0, "left line must make zero model requests after terminate-move crash");
 	});
 
-	it("F5: a top-level status notice moved while queued deduplicates on retry, new top-level notices follow main, and question answers stay on the asking line", async () => {
-		const { session, worker } = await startSession("F5-notice-moved");
+	it("G1: question answers before, during (abort handler held), and after a move are each delivered once on main, and top-level notices follow main and deduplicate", async () => {
+		const { session, worker } = await startSession("G1-answers-and-notices");
 		const alice = await s.n.person("Alice");
-		const rootEntered = Promise.withResolvers<void>();
-		const rootGate = makeGate();
+		toolEntered = Promise.withResolvers<void>();
+		// Gate ignores abort so ROOT's abort handler stays held (`LiveDoc.run !== undefined`) across the "during" delivery.
+		const holdAbort = makeGate();
+		toolGate = holdAbort;
 		faux.setResponses([
-			async (_c, o) => {
-				rootEntered.resolve();
-				await waitGate(rootGate, o?.signal);
-				return fauxAssistantMessage("root stopped");
-			},
-			fauxAssistantMessage("lineB handled moved notice"),
-			fauxAssistantMessage("lineB handled new notice"),
-			fauxAssistantMessage("root handled question answer"),
+			fauxAssistantMessage([fauxToolCall("test_move", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage("lineB handled before"),
+			fauxAssistantMessage("lineB handled during"),
+			fauxAssistantMessage("lineB handled after"),
+			fauxAssistantMessage("lineB handled notice"),
 		]);
 
-		await sendPerson(worker, session, alice, ["busy root"], "f5-busy");
-		await rootEntered.promise;
+		await sendPerson(worker, session, alice, ["start tool on root"], "g1-busy");
+		await toolEntered.promise;
 		const open = await worker.harness(context);
 
-		// Queue a top-level status notice on busy ROOT, then move ROOT -> lineB so it re-homes while queued.
-		const notice1 = {
+		// 1. Before move: queue a question answer and a top-level status notice on busy ROOT.
+		const answerBefore = {
+			kind: "settled" as const,
+			request: "req-g1-before" as RequestId,
+			conversation: ROOT_CONVERSATION,
+			toolCall: "tc-before",
+			status: "resolved" as const,
+			answer: { text: "before move" },
+		};
+		const noticeBefore = {
 			kind: "notice" as const,
-			request: "req-f5-1" as RequestId,
+			request: "req-g1-notice" as RequestId,
 			conversation: ROOT_CONVERSATION,
 			status: "resolved" as const,
 		};
-		const deliver1 = placeRequestDelivery(open, notice1, () => false, context);
+		const deliverBefore = placeRequestDelivery(open, answerBefore, () => false, context);
+		const deliverNotice = placeRequestDelivery(open, noticeBefore, () => false, context);
 		await eventually(
 			async () =>
 				(await open.durable.commit(
-					(tx) => tx.submissionByRequest(ROOT_CONVERSATION_ID, "notice:req-f5-1"),
+					(tx) => tx.submissionByRequest(ROOT_CONVERSATION_ID, "settled:req-g1-before"),
+					context,
+				)) !== undefined &&
+				(await open.durable.commit(
+					(tx) => tx.submissionByRequest(ROOT_CONVERSATION_ID, "notice:req-g1-notice"),
 					context,
 				)) !== undefined,
 		);
 
-		const moved = await moveAs(worker, { requestId: "f5-m1", to: { kind: "fresh" }, onRunning: { kind: "stop" } });
+		// Move ROOT -> lineB while ROOT's tool holds its abort handler open.
+		const moved = await moveAs(worker, { requestId: "g1-m1", to: { kind: "fresh" }, onRunning: { kind: "stop" } });
 		assert.equal(moved.kind, "moved", JSON.stringify(moved));
 		const lineB = moved.conversation;
 
-		const r1 = await deliver1;
-		assert.equal(r1.kind, "delivered");
-		await waitIdle(worker, lineB);
-		await waitIdle(worker, ROOT_CONVERSATION);
+		// Confirm ROOT's abort handler is still held (`LiveDoc.run !== undefined`).
+		assert.notEqual(
+			(await open.durable.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))?.run,
+			undefined,
+			"ROOT abort handler must still be held during the second answer",
+		);
+		const rBefore = await deliverBefore;
+		const rNotice = await deliverNotice;
+		assert.equal(rBefore.kind, "delivered");
+		assert.equal(rNotice.kind, "delivered");
 
-		// Retrying the SAME notice naming original ROOT must return the exact same delivery without creating a hidden run on ROOT.
-		const r2 = await placeRequestDelivery(open, notice1, () => false, context);
-		assert.deepEqual(r2, r1);
+		// 2. During move (abort handler STILL held): answer naming ROOT routes straight to lineB and delivers without waiting on ROOT.
+		const answerDuring = {
+			kind: "settled" as const,
+			request: "req-g1-during" as RequestId,
+			conversation: ROOT_CONVERSATION,
+			toolCall: "tc-during",
+			status: "resolved" as const,
+			answer: { text: "during move" },
+		};
+		const rDuring = await placeRequestDelivery(open, answerDuring, () => false, context);
+		assert.equal(rDuring.kind, "delivered");
+
+		// Release ROOT's abort handler and let ROOT finish stopping.
+		holdAbort.resolve();
+		await waitIdle(worker, ROOT_CONVERSATION);
+		await waitIdle(worker, lineB);
+
+		// 3. After move (ROOT idle): answer naming ROOT still routes to lineB.
+		const answerAfter = {
+			kind: "settled" as const,
+			request: "req-g1-after" as RequestId,
+			conversation: ROOT_CONVERSATION,
+			toolCall: "tc-after",
+			status: "resolved" as const,
+			answer: { text: "after move" },
+		};
+		const rAfter = await placeRequestDelivery(open, answerAfter, () => false, context);
+		assert.equal(rAfter.kind, "delivered");
+		await waitIdle(worker, lineB);
+
+		// Retrying all four naming original ROOT returns the exact same receipts without duplicating.
+		assert.deepEqual(await placeRequestDelivery(open, answerBefore, () => false, context), rBefore);
+		assert.deepEqual(await placeRequestDelivery(open, answerDuring, () => false, context), rDuring);
+		assert.deepEqual(await placeRequestDelivery(open, answerAfter, () => false, context), rAfter);
+		assert.deepEqual(await placeRequestDelivery(open, noticeBefore, () => false, context), rNotice);
+
+		assert.equal((await allEntries(worker, ROOT_CONVERSATION)).filter((e) => e.kind === "pi.things.reply").length, 0);
 		assert.equal(
 			(await allEntries(worker, ROOT_CONVERSATION)).filter((e) => e.kind === "pi.things.request-status").length,
 			0,
-			"moved notice must not duplicate on ROOT",
 		);
-		assert.equal(
-			(await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.request-status").length,
-			1,
-			"moved notice placed exactly once on lineB",
-		);
-
-		// A fresh top-level notice naming stale ROOT goes to current main lineB.
-		const notice2 = {
-			kind: "notice" as const,
-			request: "req-f5-2" as RequestId,
-			conversation: ROOT_CONVERSATION,
-			status: "declined" as const,
-		};
-		const r3 = await placeRequestDelivery(open, notice2, () => false, context);
-		assert.equal(r3.kind, "delivered");
-		await waitIdle(worker, lineB);
-		assert.equal(
-			(await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.request-status").length,
-			2,
-			"new top-level notice follows main",
-		);
-
-		// A question answer (`settled`) naming ROOT belongs to the line that asked (ROOT), not lineB.
-		const settled = {
-			kind: "settled" as const,
-			request: "req-f5-q" as RequestId,
-			conversation: ROOT_CONVERSATION,
-			toolCall: "tc-f5",
-			status: "resolved" as const,
-			answer: { text: "answer for root" },
-		};
-		const r4 = await placeRequestDelivery(open, settled, () => false, context);
-		assert.equal(r4.kind, "delivered");
-		await waitIdle(worker, ROOT_CONVERSATION);
-		assert.equal(
-			(await allEntries(worker, ROOT_CONVERSATION)).filter((e) => e.kind === "pi.things.reply").length,
-			1,
-			"question answer belongs to the asking line",
-		);
-		assert.equal((await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.reply").length, 0);
+		assert.equal((await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.reply").length, 3);
+		assert.equal((await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.request-status").length, 1);
 	});
 
-	it("F5: an elevation moved while queued onto a busy line whose run fails still wakes and continues on the new line", async () => {
-		const { session, worker } = await startSession("F5-elev-moved-fail");
-		const alice = await s.n.person("Alice");
+	it("G1: joined card and notice for main and a subagent in a moved session are both written and isolated", async () => {
+		const { worker } = await startSession("G1-joined-card-and-notice");
+		faux.setResponses([fauxAssistantMessage("main got notice"), fauxAssistantMessage("sub got notice")]);
 
-		// First move ROOT -> lineB so we can start a failing QA run on ROOT while lineB is main.
-		const m1 = await moveAs(worker, { requestId: "f5f-m1", to: { kind: "fresh" }, onRunning: { kind: "refuse" } });
-		assert.equal(m1.kind, "moved", JSON.stringify(m1));
-		const lineB = m1.conversation;
-
-		const rootFailEntered = Promise.withResolvers<void>();
-		const rootFailRelease = makeGate();
-		const lineBEntered = Promise.withResolvers<void>();
-		const lineBGate = makeGate();
-
-		faux.setResponses([
-			// 1. ROOT's QA run: waits until we release it AFTER moving back to ROOT, then FAILS with error.
-			async (_c, o) => {
-				rootFailEntered.resolve();
-				await waitGate(rootFailRelease, o?.signal);
-				return fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" });
-			},
-			// 2. lineB's busy run: stopped by move lineB -> ROOT.
-			async (_c, o) => {
-				lineBEntered.resolve();
-				await waitGate(lineBGate, o?.signal);
-				return fauxAssistantMessage("lineB stopped");
-			},
-			// 3. ROOT's continuation run after failure, placing the moved elevation!
-			fauxAssistantMessage("root recovered moved elevation"),
-		]);
+		const moved = await moveAs(worker, { requestId: "g1j-m1", to: { kind: "fresh" }, onRunning: { kind: "refuse" } });
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		const lineB = moved.conversation;
 
 		const open = await worker.harness(context);
-		// Start a QA run on ROOT (stays pinned to ROOT) and keep it busy.
-		const qaDelivery = placeRequestDelivery(
+		const subKey = conversationKey(
+			await open.durable.commit(async (tx) => {
+				const taskId = await tx.createTask(ANCHOR_TASK, null, {
+					ownership: { kind: "conversation" },
+					conversationId: conversationId(lineB),
+					background: true,
+				});
+				return (await tx.createConversation({ ownership: { kind: "task", taskId } })).id;
+			}, context),
+		);
+
+		// Same request ID for a joined elevation card on main and on subagent: both must be written separately.
+		// A card naming a past line also writes on that named line only (never redirected to main).
+		const req = "req-g1-joined" as RequestId;
+		const mainCard = await placeRequestDelivery(
 			open,
-			{
-				kind: "settled",
-				request: "req-f5f-qa" as RequestId,
-				conversation: ROOT_CONVERSATION,
-				toolCall: "tc-f5f",
-				status: "resolved",
-				answer: { text: "triggers failing run on root" },
-			},
+			{ kind: "card", request: req, conversation: lineB, toolCall: "tc-main" },
 			() => false,
 			context,
 		);
-		await rootFailEntered.promise;
-		await qaDelivery;
+		const subCard = await placeRequestDelivery(
+			open,
+			{ kind: "card", request: req, conversation: subKey, toolCall: "tc-sub" },
+			() => false,
+			context,
+		);
+		const pastCard = await placeRequestDelivery(
+			open,
+			{ kind: "card", request: req, conversation: ROOT_CONVERSATION, toolCall: "tc-past" },
+			() => false,
+			context,
+		);
+		assert.equal(mainCard.kind, "delivered");
+		assert.equal(subCard.kind, "delivered");
+		assert.equal(pastCard.kind, "delivered");
+		assert.deepEqual(subCard.ancestors, [lineB]);
+		assert.equal((await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.request").length, 1);
+		assert.equal((await allEntries(worker, subKey)).filter((e) => e.kind === "pi.things.request").length, 1);
+		assert.equal(
+			(await allEntries(worker, ROOT_CONVERSATION)).filter((e) => e.kind === "pi.things.request").length,
+			1,
+		);
 
-		// Keep lineB busy and queue an elevation delivery on lineB.
-		await sendPerson(worker, session, alice, ["busy on B"], "f5f-b-busy", lineB);
-		await lineBEntered.promise;
+		// Same request ID for a status notice on main and on subagent: subagent lookup must stay on subKey only.
+		const mainNotice = await placeRequestDelivery(
+			open,
+			{ kind: "notice", request: req, conversation: lineB, status: "resolved" },
+			() => false,
+			context,
+		);
+		const subNotice = await placeRequestDelivery(
+			open,
+			{ kind: "notice", request: req, conversation: subKey, status: "resolved" },
+			() => false,
+			context,
+		);
+		assert.equal(mainNotice.kind, "delivered");
+		assert.equal(subNotice.kind, "delivered");
+		assert.deepEqual(subNotice.ancestors, [lineB]);
+		await waitIdle(worker, lineB);
+		await waitIdle(worker, subKey);
+		assert.equal((await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.request-status").length, 1);
+		assert.equal((await allEntries(worker, subKey)).filter((e) => e.kind === "pi.things.request-status").length, 1);
+	});
+
+	it("G1: repeated notice around legacy setMain without MainDoc stays on its named line and deduplicates", async () => {
+		const { agent, worker } = await startSession("G1-legacy-notice");
+		faux.setResponses([fauxAssistantMessage("root handled legacy notice")]);
+		const open = await worker.harness(context);
+		const branchB = conversationKey(
+			(await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context)).id,
+		);
+		const branchC = conversationKey(
+			(await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context)).id,
+		);
+
+		// Switch main to B via legacy `setMain` (no MainDoc).
+		await s.store.setMain({ agentThing: agent, conversation: branchB }, context);
+		await eventually(async () => (await workerMain(worker)) === branchB);
+
+		const notice = {
+			kind: "notice" as const,
+			request: "req-g1-legacy" as RequestId,
+			conversation: ROOT_CONVERSATION,
+			status: "resolved" as const,
+		};
+		const r1 = await placeRequestDelivery(open, notice, () => false, context);
+		assert.equal(r1.kind, "delivered");
+		await waitIdle(worker, ROOT_CONVERSATION);
+
+		// Switch main again to C via legacy `setMain`, then retry the same notice naming ROOT.
+		await s.store.setMain({ agentThing: agent, conversation: branchC }, context);
+		await eventually(async () => (await workerMain(worker)) === branchC);
+
+		const r2 = await placeRequestDelivery(open, notice, () => false, context);
+		assert.deepEqual(r2, r1);
+		assert.equal(
+			(await allEntries(worker, ROOT_CONVERSATION)).filter((e) => e.kind === "pi.things.request-status").length,
+			1,
+		);
+		assert.equal((await allEntries(worker, branchB)).filter((e) => e.kind === "pi.things.request-status").length, 0);
+		assert.equal((await allEntries(worker, branchC)).filter((e) => e.kind === "pi.things.request-status").length, 0);
+	});
+
+	it("G2: waitForPlacement re-acquires the new conversation handle when a move happens between taking the handle and committing", async () => {
+		const { session, worker } = await startSession("G2-waiter-handle-rehome");
+		const alice = await s.n.person("Alice");
+
+		const bFailEntered = Promise.withResolvers<void>();
+		const bFailGate = makeGate();
+		const aBusyEntered = Promise.withResolvers<void>();
+		const aBusyGate = makeGate();
+		faux.setResponses([
+			// 1. B's active run: waits until A -> B moves the elevation onto busy B, then fails with `model_error`.
+			async (_c, o) => {
+				bFailEntered.resolve();
+				await waitGate(bFailGate, o?.signal);
+				return fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" });
+			},
+			// 2. A's busy run (held while we queue the elevation, then stopped by A -> B).
+			async (_c, o) => {
+				aBusyEntered.resolve();
+				await waitGate(aBusyGate, o?.signal);
+				return fauxAssistantMessage("A stopped");
+			},
+			// 3. B's continuation run after G2 re-acquires handle B and admits `continue` on B.
+			fauxAssistantMessage("B recovered moved elevation"),
+		]);
+
+		const open = await worker.harness(context);
+		// Create ownerless lineB and keep it busy with a run that will fail with `model_error`.
+		const lineBConv = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+		const lineB = conversationKey(lineBConv.id);
+		await lineBConv.submit({ type: "input", content: "fail on B", requestId: "g2-b-fail" }, context);
+		await bFailEntered.promise;
+
+		// Start a busy run on A.
+		await sendPerson(worker, session, alice, ["busy on A"], "g2-a-busy", ROOT_CONVERSATION);
+		await aBusyEntered.promise;
+
+		// Intercept `waitForPlacement` right after `open.place` returns: after it takes handle A, pause right before
+		// its `durable.commit`, move A -> busy B, fail B so the elevation stays queued on idle failed B, then release.
+		const realPlace = open.place.bind(open);
+		const realConversation = open.durable.conversation.bind(open.durable);
+		const realCommit = open.durable.commit.bind(open.durable);
+		let armed = false;
+		let handleATaken = false;
+		let pausedCommit = false;
+		let continuesOnA = 0;
+		const waiterPaused = Promise.withResolvers<void>();
+		const releaseWaiter = makeGate();
+
+		const instrumentedOpen = {
+			...open,
+			place: async <T>(opts: Parameters<typeof open.place<T>>[0], ctx: Context) => {
+				const res = await realPlace(opts, ctx);
+				armed = true;
+				return res;
+			},
+		};
+		(open.durable as unknown as { conversation: typeof open.durable.conversation }).conversation = async (
+			id,
+			ctx,
+		) => {
+			const conv = await realConversation(id, ctx);
+			if (armed && !handleATaken && id === ROOT_CONVERSATION_ID && conv !== undefined) {
+				handleATaken = true;
+				const realAdmit = conv.admit.bind(conv);
+				return {
+					...conv,
+					admit: (tx, draft) => {
+						if (draft.type === "continue") continuesOnA++;
+						return realAdmit(tx, draft);
+					},
+				};
+			}
+			return conv;
+		};
+		(open.durable as unknown as { commit: typeof open.durable.commit }).commit = async (fn, ctx) => {
+			if (handleATaken && !pausedCommit) {
+				pausedCommit = true;
+				waiterPaused.resolve();
+				await releaseWaiter.promise;
+			}
+			return realCommit(fn, ctx);
+		};
 
 		const elevPromise = placeRequestDelivery(
-			open,
+			instrumentedOpen,
 			{
 				kind: "elevation",
-				id: "elev-f5f-1",
-				conversation: lineB,
-				text: "moved elevation survives failure on destination",
+				id: "elev-g2-1",
+				conversation: ROOT_CONVERSATION,
+				text: "elevation survives handle-to-commit move",
 				place: "Pi",
 				why: "taken-back",
 			},
 			() => false,
 			context,
 		);
-		await eventually(
-			async () =>
-				(await open.durable.commit(
-					(tx) => tx.submissionByRequest(conversationId(lineB), "elev-f5f-1"),
-					context,
-				)) !== undefined,
-		);
+		await waiterPaused.promise;
 
-		// Move lineB -> existing ROOT while ROOT is STILL busy: elevation re-homes to ROOT and stays queued!
-		const m2 = await moveAs(worker, {
-			requestId: "f5f-m2",
-			to: { kind: "existing", conversation: ROOT_CONVERSATION },
+		// While `waitForPlacement` holds handle A before committing: move A -> busy B, stop A, and fail B's run.
+		const m3 = await moveAs(worker, {
+			requestId: "g2-m3",
+			to: { kind: "existing", conversation: lineB },
 			onRunning: { kind: "stop" },
 		});
-		assert.equal(m2.kind, "moved", JSON.stringify(m2));
-		assert.equal(m2.conversation, ROOT_CONVERSATION);
+		assert.equal(m3.kind, "moved", JSON.stringify(m3));
+		await waitIdle(worker, ROOT_CONVERSATION);
+		bFailGate.resolve();
+		await waitIdle(worker, lineB);
 
-		// Now fail ROOT's active run: `waitForPlacement` must observe ROOT's failure and admit `continue` on ROOT!
-		rootFailRelease.resolve();
+		// Confirm the elevation is still queued on idle, model-failed B before releasing the paused waiter.
+		const queuedOnB = await realCommit((tx) => tx.submissionByRequest(lineBConv.id, "elev-g2-1"), context);
+		assert.equal(queuedOnB?.status, "queued");
+		assert.equal((await open.durable.snapshot(LiveDoc, lineBConv.id, context))?.runFailure?.reason, "model_error");
+
+		// Release `waitForPlacement`: it must NOT admit `continue` through handle A; it must re-acquire B and deliver on B.
+		releaseWaiter.resolve();
 		const receipt = await elevPromise;
 		assert.equal(receipt.kind, "delivered");
-		await waitIdle(worker, ROOT_CONVERSATION);
+		await waitIdle(worker, lineB);
+
+		assert.equal(continuesOnA, 0, "waitForPlacement must never admit continue through stale handle A");
 		assert.ok(
-			(await allEntries(worker, ROOT_CONVERSATION)).some(
-				(e) => e.kind === "pi.things.elevation-ended" && entryText(e).includes("moved elevation survives failure"),
+			(await allEntries(worker, lineB)).some(
+				(e) => e.kind === "pi.things.elevation-ended" && entryText(e).includes("survives handle-to-commit move"),
 			),
-			"moved elevation placed on ROOT after ROOT's run failed",
+			"moved elevation placed on B after re-acquiring handle B",
+		);
+		assert.equal(
+			(await allEntries(worker, ROOT_CONVERSATION)).filter((e) => e.kind === "pi.things.elevation-ended").length,
+			0,
 		);
 	});
 

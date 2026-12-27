@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
+	type Conversation,
 	type ConversationId,
 	type Harness,
 	LiveDoc,
@@ -95,92 +96,81 @@ export async function placeRequestDelivery(
 		// conversation archived) takes nothing: gone.
 		return sent === "delivered" || sent === "duplicate" ? { kind: "delivered", entry: "" } : { kind: "gone" };
 	}
+	const named = await durable.conversation(id, context);
+	if (named === undefined) return { kind: "gone" };
 	// Keep the legacy `raised:` key distinct from `card:` so retries find the original submission.
 	const requestId = delivery.kind === "elevation" ? delivery.id : `${delivery.kind}:${delivery.request}`;
 	const namedKey = delivery.conversation as ConversationKey;
 
-	// Elevations and top-level status notices follow main; subagent notices, question answers, and cards stay pinned
-	// to their asking line (while still deduplicating moved submissions across main and past lines).
-	let routing: "main" | "pin";
-	if (delivery.kind === "elevation") {
-		routing = "main";
-	} else {
-		const namedRecord = await durable.commit((tx) => tx.conversation(id), context);
-		if (namedRecord === undefined) return { kind: "gone" };
-		routing = delivery.kind === "notice" && namedRecord.owner === undefined ? "main" : "pin";
-	}
-
-	const admitDraft = (
-		conversation: ConversationKey,
-		placeRouting: "main" | "pin",
+	// Cards write on the named line only; work-starting deliveries (and their `run_failed` fallback) route ownerless
+	// lines to moved main via `open.place`, while keeping subagent-owned and never-moved lines on the named line.
+	const admitAndWait = async (
 		draft: SubmissionDraft & { readonly requestId: string },
-	) =>
-		open.place<{ readonly submission: SubmissionId; readonly conversation: ConversationKey } | undefined>(
-			{
-				conversation,
-				requestId: draft.requestId,
-				routing: placeRouting,
-				admit: async (tx, key, target) => {
-					if ((await tx.conversation(target.id)) === undefined || archived(key)) return undefined;
-					return { submission: await target.admit(tx, draft), conversation: key };
+		movable: boolean,
+	): Promise<SubmissionRecord | undefined> => {
+		let placed: { readonly submission: SubmissionId; readonly conversation: ConversationId } | undefined;
+		if (movable) {
+			placed = await open.place(
+				{
+					conversation: namedKey,
+					requestId: draft.requestId,
+					toMain: true,
+					admit: async (tx, key, target) => {
+						if ((await tx.conversation(target.id)) === undefined || archived(key)) return undefined;
+						return { submission: await target.admit(tx, draft), conversation: target.id };
+					},
+					existing: (submission, key) => ({ submission, conversation: conversationId(key) }),
 				},
-				existing: (submission, key) => ({ submission, conversation: key }),
-			},
-			context,
-		);
+				context,
+			);
+		} else {
+			const submission = await named.commit(async (tx) => {
+				const previous = await tx.submissionByRequest(named.id, draft.requestId);
+				if (previous !== undefined) return previous.id;
+				if ((await tx.conversation(named.id)) === undefined || archived(namedKey)) return undefined;
+				return named.admit(tx, draft);
+			}, context);
+			if (submission !== undefined) placed = { submission, conversation: named.id };
+		}
+		return placed === undefined
+			? undefined
+			: waitForPlacement(durable, placed.conversation, placed.submission, archived, context);
+	};
 
-	let record: SubmissionRecord;
+	let record: SubmissionRecord | undefined;
 	if (delivery.kind === "raised" || delivery.kind === "card") {
-		const draft = {
-			type: "write",
-			requestId,
-			entry: { kind: "pi.things.request", data: { request: delivery.request, toolCall: delivery.toolCall } },
-		} as const;
-		const placed = await admitDraft(namedKey, "pin", draft);
-		if (placed === undefined) return { kind: "gone" };
-		record = await waitForPlacement(
-			durable,
-			conversationId(placed.conversation),
-			placed.submission,
-			archived,
-			context,
+		record = await admitAndWait(
+			{
+				type: "write",
+				requestId,
+				entry: { kind: "pi.things.request", data: { request: delivery.request, toolCall: delivery.toolCall } },
+			},
+			false,
 		);
 	} else {
 		const { content, entry } = settlementNotice(delivery);
-		const draft = {
-			type: "input" as const,
-			requestId,
-			whenBusy: "steer" as const,
-			onAbort: "keep" as const,
-			content,
-			entry,
-		};
-		const placed = await admitDraft(namedKey, routing, draft);
-		if (placed === undefined) return { kind: "gone" };
-		record = await waitForPlacement(
-			durable,
-			conversationId(placed.conversation),
-			placed.submission,
-			archived,
-			context,
+		record = await admitAndWait(
+			{ type: "input", requestId, whenBusy: "steer", onAbort: "keep", content, entry },
+			true,
 		);
-		if (record.entry === undefined && record.status === "unanswered" && record.reason === "run_failed") {
-			// The withdraw policy settled the steer before it could place. Leave its text on the line it landed on.
-			const passive = await admitDraft(conversationKey(record.conversationId), "pin", {
-				type: "write",
-				requestId: `${requestId}:passive`,
-				entry: { ...entry, model: [{ role: "user", content, timestamp: epochNow() }] },
-			});
-			if (passive === undefined) return { kind: "gone" };
-			record = await waitForPlacement(
-				durable,
-				conversationId(passive.conversation),
-				passive.submission,
-				archived,
-				context,
+		if (
+			record !== undefined &&
+			record.entry === undefined &&
+			record.status === "unanswered" &&
+			record.reason === "run_failed"
+		) {
+			// The withdraw policy settled the steer before it could place. Leave its text without waking the model.
+			record = await admitAndWait(
+				{
+					type: "write",
+					requestId: `${requestId}:passive`,
+					entry: { ...entry, model: [{ role: "user", content, timestamp: epochNow() }] },
+				},
+				true,
 			);
 		}
 	}
+	if (record === undefined) return { kind: "gone" };
 	const finalId = record.conversationId;
 	if (record.entry === undefined) {
 		// Archive empties the kept queue too. An aborted queued input never reached the transcript.
@@ -218,7 +208,7 @@ function settlementNotice(delivery: Extract<SessionRequestDelivery, { kind: "set
 	};
 }
 
-/** Waits for stored placement, following `SubmissionRecord.conversationId` if a main-line move re-homes it. */
+/** Waits for stored placement, re-acquiring the conversation handle whenever a main-line move re-homes `submission`. */
 async function waitForPlacement(
 	durable: Harness,
 	initialConversationId: ConversationId,
@@ -226,31 +216,27 @@ async function waitForPlacement(
 	archived: (key: ConversationKey) => boolean,
 	context: Context,
 ): Promise<SubmissionRecord> {
-	let currentConvId = initialConversationId;
+	let targetId = initialConversationId;
 	let changed = Promise.withResolvers<void>();
 	let closed: WatchEnd | undefined;
 	const observation = durable.observeCommits({
 		advance: ({ changes }) => {
-			let wake = false;
 			for (const change of changes) {
-				if (change.type === "submission" && change.value.id === submission) {
-					if (change.value.conversationId !== currentConvId) {
-						currentConvId = change.value.conversationId;
-						wake = true;
-					}
-					if (change.value.status !== "queued") wake = true;
-				} else if (
-					change.type === "document" &&
-					change.kind === "change" &&
-					change.conversationId === currentConvId &&
-					change.record.kind === LiveDoc.definition.kind &&
-					change.value.run === undefined &&
-					change.value.runFailure !== undefined
+				if (
+					(change.type === "submission" &&
+						change.value.id === submission &&
+						(change.value.status !== "queued" || change.value.conversationId !== targetId)) ||
+					(change.type === "document" &&
+						change.kind === "change" &&
+						change.conversationId === targetId &&
+						change.record.kind === LiveDoc.definition.kind &&
+						change.value.run === undefined &&
+						change.value.runFailure !== undefined)
 				) {
-					wake = true;
+					changed.resolve();
+					return;
 				}
 			}
-			if (wake) changed.resolve();
 		},
 		end: (end) => {
 			closed = end;
@@ -258,41 +244,47 @@ async function waitForPlacement(
 		},
 	});
 	try {
-		let conv = await durable.conversation(currentConvId, context);
+		let conv: Conversation | undefined;
 		for (;;) {
-			if (conv === undefined || conv.id !== currentConvId) {
-				conv = await durable.conversation(currentConvId, context);
+			// Immutable destination for this attempt: never admit `continue` through a handle from another line.
+			const attemptId = targetId;
+			if (conv === undefined || conv.id !== attemptId) {
+				conv = await durable.conversation(attemptId, context);
 			}
+			const handle = conv;
 			// Subscribe before reading the submission and failure together. Retry resumes the same queue.
 			const updated = changed.promise;
 			const outcome = await durable.commit(async (tx) => {
 				const current = (await tx.submission(submission))!;
-				if (current.conversationId !== currentConvId) {
-					currentConvId = current.conversationId;
-					return { kind: "rehomed" as const, record: current };
+				if (current.status !== "queued") return { kind: "done" as const, record: current };
+				if (current.conversationId !== attemptId) {
+					return { kind: "rehomed" as const, nextId: current.conversationId };
 				}
-				const key = conversationKey(currentConvId);
-				if (current.status !== "queued" || current.type !== "input" || archived(key)) {
-					return { kind: "checked" as const, record: current };
-				}
-				const { run, runFailure } = await tx.doc(LiveDoc, currentConvId);
+				const key = conversationKey(attemptId);
+				if (current.type !== "input" || archived(key)) return { kind: "wait" as const };
+				const { run, runFailure } = await tx.doc(LiveDoc, attemptId);
 				if (
 					run !== undefined ||
 					runFailure === undefined ||
 					runFailure.reason === "aborted" ||
 					runFailure.reason === "reset"
-				)
-					return { kind: "checked" as const, record: current };
-				const { run: stop } = await tx.doc(StopsDoc, currentConvId);
+				) {
+					return { kind: "wait" as const };
+				}
+				const { run: stop } = await tx.doc(StopsDoc, attemptId);
 				const stopped =
 					stop?.kind === "submission" ? stop.id === runFailure.inputs[0] : stop?.id === runFailure.taskId;
-				if (!stopped && !archived(key) && conv !== undefined) {
-					await conv.admit(tx, { type: "continue" });
+				if (!stopped && !archived(key) && handle !== undefined) {
+					await handle.admit(tx, { type: "continue" });
 				}
-				return { kind: "checked" as const, record: current };
+				return { kind: "wait" as const };
 			}, context);
-			if (outcome.record.status !== "queued") return outcome.record;
-			if (outcome.kind === "rehomed") continue;
+			if (outcome.kind === "done") return outcome.record;
+			if (outcome.kind === "rehomed") {
+				targetId = outcome.nextId;
+				changed = Promise.withResolvers();
+				continue;
+			}
 			if (closed !== undefined) {
 				if (closed.kind === "failed" || closed.kind === "listener_error") throw closed.error;
 				throw new Error(`sessions: request delivery observation ${closed.kind}`);
