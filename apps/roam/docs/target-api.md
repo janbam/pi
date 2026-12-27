@@ -2182,7 +2182,7 @@ inputDraft({ kind: "person", person: "p1", name: "Anna" }, "check the build", []
   answers (`answer({ conversation?, entries? })`: among its newest `entries` entries, 1 by default and at most 100,
   oldest first, with whether it works, read in one commit) and a Stop (`stop({ conversation? })`: a person's Stop when a
   run is under way, once the harness is ready, counted, people's queued messages kept for their composers; `{ stopped:
-  false }` and nothing counted when none runs). Every call is refused once the session's work ended. An input naming a version left behind is refused unless the move forwards it (sessions.md, "The main conversation"). A webhook:
+  false }` and nothing counted when none runs). Every call is refused once the session's work ended. An input naming a version nobody is shown is refused unless a `MainLine` move forwards it or, with `setMain`, it is the version's first input (sessions.md, "The main conversation"). A webhook:
 
   ```ts
   await runtime.value.host.root(async (root) =>          // ServerRuntime's host: as the server
@@ -4060,8 +4060,17 @@ await open.main(context)                              // worker: OpenHarness rea
 await topLevel(api, context)                          // "is the caller a subagent": its record's owner, never its id
 ```
 
-- **On the worker** a send without a conversation goes to main at placement, even before `SessionSettings` has caught up with a `MainLine` move. A session is named from its main conversation's first input.
-- **On the server** a model chosen for main is the session's default too (the store decides by A's `main` in the write). A change of main carries the old main's choices to the new one and publishes the summary. **On the page** `useMainConversation` reads main from the summary with the session's own hold, never through a list and then A. Show loading rows until the hold answers, never another conversation's transcript.
+- **On the worker** the sessions plugin publishes `main` in `SessionSettings`, as it publishes the conversations'
+  models and locations: a send without a conversation goes to it, the session's model goes into it while it has none,
+  the session's location is its, the reporter follows and reports it, and the session is named from its first input.
+  The send checks main at placement, even before `SessionSettings` has caught up with a `MainLine` move.
+- **On the server and the page** a choice for the main conversation is taken before any report names it, a move of its location
+  moves the session's default and a model for it is the session's default too (the store decides, by A's `main` in the
+  write, one write for both), and the session's views draw it
+  (`useMainConversation`: the session's summary's `main`, read with the session's own hold, never through A, which
+  takes a list and then A; their loading rows until the session's hold answers, so no other conversation's transcript
+  is ever drawn in its place; a session no report has summarized yet has the root as main, and `setMain` publishes
+  the summary). A change of main carries the old main's choices to the new one and publishes the summary.
 - **Top-level by its record:** what only the session's top-level conversations may do (`scope: "main"`, the session's
   own fields of `pi__sessions__session__configure`) checks the calling conversation's record (`owner` unset), never its id.
 - A fork of the main conversation gets a new id, its own inbox, `pi.usage` and `pi.provider`, and Durable copies no

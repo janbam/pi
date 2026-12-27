@@ -35,6 +35,8 @@ Success is `{ kind: "moved", from, conversation, replayed }`. Use a unique `requ
 
 `{ kind: "refused", main, reason }` distinguishes `main_changed` (stale `from` or main changed during preparation), `working` (`refuse` found a run on the current line), `target_running` (the destination still has a run; retry once it ends), `not_running` (`terminate` found none), `not_alone` (not the sole live tool with that task id), `invalid_target` (missing or owned conversation, missing fork entry, or input on a no-op), and `ended` (harness closing or session work ended). Permission, input and cancellation errors can reject the call instead.
 
+**With `setMain`**, wait until `SessionSettings.main` names the new conversation, then look once for a run on the conversation left. Otherwise it can keep working out of sight. A person's message still named to that version is refused in the commit that would place it, a chat message too, and comes back into the draft. Only a version's first input goes through before it is main, so a new version can be started before it is shown. A plugin that places inputs through Durable itself checks `refuseUnshown` or `mainMoved` (`/v1/worker/harness`).
+
 ### The session workspace
 
 `pi.sessions.session` is a leaf workspace with `agent: true`: the things layer puts the party "this

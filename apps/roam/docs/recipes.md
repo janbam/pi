@@ -2915,6 +2915,7 @@ See: target [§9 "Reaching the worker"](target-api.md#reaching-the-worker),
 An edit belongs on a new line. Don't send there first and then switch: another message could arrive in between. In the session worker, register the lookup once in your object's factory and use the live `MainLine` value at each call. Check the caller's right to edit the message first. Pass the entry **before** it on its line, or `undefined` if it was first.
 
 ```ts
+// rc-ops/edits.ts
 import { type Ctx, type PiRoamPrincipal, type Self, until } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
@@ -2942,6 +2943,7 @@ For a switch, use `to: { kind: "existing", conversation }`, omit `input` and use
 On the page, ask for a step by its committed entry id (a call's result works too). This can precede a switch: the request waits for the main transcript. If the switch is refused, call the returned function to cancel the waiting request.
 
 ```ts
+// rc-runs/show-step.ts
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
