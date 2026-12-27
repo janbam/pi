@@ -484,9 +484,11 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 	// once work resumes, the root made below, a run end.
 	let parts!: AgentParts;
 	let durable!: Harness;
+	let mainState: Readonly<MainState> | undefined;
 	const settings = new ConversationSettings({
 		// Ended before any settings were known: nothing is wanted anywhere, as with no session here.
 		settings: () => (sources.settings.value?.known === false ? null : sources.settings.value),
+		localMain: () => mainState?.main ?? undefined,
 		models: () => parts.models,
 		installed: () => registry.snapshot(),
 		codemode: () => codemode,
@@ -559,7 +561,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 		// main.
 		await durable.root(context);
 		// One snapshot of `MainDoc` at open: never-moved sessions remember its absence and pay zero per-send reads.
-		let mainState: Readonly<MainState> | undefined = await durable.snapshot(MainDoc, context);
+		mainState = await durable.snapshot(MainDoc, context);
 		if (mainState !== undefined && mainState.leaving.length > 0) {
 			// A self-terminated run persisted from before a crash or restart must be abort-marked before Durable's
 			// scheduler resumes so it cannot re-run a tool or start another model request on the abandoned line.

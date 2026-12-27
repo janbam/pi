@@ -432,6 +432,10 @@ export class Reporter {
 	#now(harness: OpenHarness): Applied | undefined {
 		const settings = this.#settings.value;
 		if (settings === undefined || settings === null || !settings.known) return undefined;
+		const main = harness.localMain?.value;
+		// Wait until `SessionSettings` catches up to `localMain` so a report never pairs one line's `main` with
+		// another line's observed run and conversation rows.
+		if (main !== undefined && main !== settings.main) return undefined;
 		const conversations = new Map<ConversationKey, ConversationInfo>();
 		let busy = 0;
 		let lastMessageAt = NO_TIME;
@@ -457,7 +461,6 @@ export class Reporter {
 		// The main conversation is followed once the settings are known; its attachment failed: nothing to say of it.
 		if (run === undefined) return undefined;
 		const wakeAt = harness.deadline.value.wakeAt ?? null;
-		const main = harness.localMain?.value;
 		return { main, run, busy, conversations, lastMessageAt, answeredAt, wakeAt, active: harness.active.value };
 	}
 

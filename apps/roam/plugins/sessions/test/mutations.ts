@@ -966,7 +966,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "who is main: the session's location and compaction go along with main",
 		file: `${S}/store.ts`,
-		find: "location: left?.location ?? UNSET,\n\t\t\t\t\t\t\t\tcompaction: left?.compaction ?? UNSET,",
+		find: "location: left?.location ?? UNSET,\n\t\t\t\tcompaction: left?.compaction ?? UNSET,",
 		replace: "",
 		tests: [`${S}/test/store.test.ts`],
 		fails: "what was chosen for the one main left",

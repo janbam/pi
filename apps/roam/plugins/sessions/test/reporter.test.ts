@@ -77,6 +77,16 @@ function started(
 			stop() {},
 		}),
 	};
+	let toldMain: (() => Promise<void>) | undefined;
+	const localMain = {
+		value: undefined as ConversationKey | undefined,
+		watch: async () => ({
+			start(listener: () => Promise<void>) {
+				toldMain = listener;
+			},
+			stop() {},
+		}),
+	};
 	const own = {
 		report: async (report: Report) => {
 			reports.push(report);
@@ -99,6 +109,7 @@ function started(
 		},
 		deadline: { value: {}, watch: async () => ({ start() {}, stop() {} }) },
 		active,
+		localMain,
 		durable: {
 			observeConversation: async (id: number, observer: Observer) => {
 				const wrapped = {
@@ -152,6 +163,17 @@ function started(
 		setActive: (value: boolean) => {
 			active.value = value;
 			void told?.();
+		},
+		setLocalMain: (value: ConversationKey | undefined) => {
+			localMain.value = value;
+			void toldMain?.();
+		},
+		setMain: (value: ConversationKey) => {
+			(settings as { value: SessionSettings }).value = {
+				...(settings.value as Extract<SessionSettings, { known: true }>),
+				main: value,
+			};
+			reporter.sync();
 		},
 	};
 }
@@ -480,5 +502,30 @@ describe("the session's spend", () => {
 		controller.abort();
 		await settle();
 		assert.equal(spends.length, 0);
+	});
+
+	// F8: never pair a moved `localMain` with the old `settings.main`'s run and rows; send once settings catch up.
+	it("F8: holds back reports while localMain is ahead of settings.main and sends one consistent report when settings catch up", async () => {
+		const NEXT = "3" as ConversationKey;
+		const { reports, setLocalMain, setMain } = started({ subagents: false });
+		await settle();
+		assert.equal(reports.length, 1);
+		assert.equal(reports[0]!.main, undefined);
+
+		// `MainDoc` moved to `NEXT` before `SessionSettings` caught up: reporter must NOT emit a mismatched report.
+		setLocalMain(NEXT);
+		await settle();
+		assert.equal(reports.length, 1, "no report emitted while localMain !== settings.main");
+
+		// Once `SessionSettings` updates to `NEXT`, `sync()` triggers the next pass with consistent `main` and rows.
+		setMain(NEXT);
+		await settle();
+		assert.equal(reports.length, 2);
+		const second = reports[1]!;
+		assert.equal(second.main, NEXT);
+		assert.ok(
+			second.conversations?.some((c) => c.conversation === NEXT),
+			"report carries the new main's observed conversation row",
+		);
 	});
 });

@@ -159,22 +159,19 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>): void {
 
 /**
  * Applies worker-owned `localMain` over the server's `followed` settings. While the server has not yet caught up
- * (`localMain !== followed.main`), projects the server main's choices onto `localMain` while preserving any choice
- * already explicitly set for `localMain`.
+ * (`localMain !== followed.main`), replaces `localMain`'s choices whole with the left line's (matching `setMain`).
  */
 function effectiveOf(followed: Known, localMain: ConversationKey | undefined): Known {
 	if (localMain === undefined || localMain === followed.main) return followed;
 	const left = followed.conversations.get(followed.main);
-	const existing = followed.conversations.get(localMain);
 	const projected = new Map(followed.conversations);
-	const model = existing?.model !== undefined ? existing.model : (left?.model ?? followed.model);
-	const location = existing?.location !== undefined ? existing.location : left?.location;
-	const compaction = existing?.compaction !== undefined ? existing.compaction : left?.compaction;
+	const model = left?.model ?? followed.model;
+	const location = left?.location !== undefined ? left.location : followed.location;
+	const compaction = left?.compaction !== undefined ? left.compaction : null;
 	projected.set(localMain, {
-		...existing,
 		...(model === undefined ? {} : { model }),
-		...(location === undefined ? {} : { location }),
-		...(compaction === undefined ? {} : { compaction }),
+		location,
+		compaction,
 	});
 	return { ...followed, main: localMain, conversations: projected };
 }

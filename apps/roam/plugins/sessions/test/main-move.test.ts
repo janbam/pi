@@ -573,47 +573,92 @@ describe("guarantee 1: one main line; worker, server and SessionSummary agree; c
 		await refused(s.store.setMain({ agentThing: agent, conversation: ROOT_CONVERSATION }, context), "invalid");
 	});
 
-	it("existing target line gets current model, compaction and location before server hears, and preserves a choice explicitly made for the target before report.main arrives", async () => {
-		const { session, agent, worker } = await startSession("G1-existing");
+	it("F6: existing target with different model, location, and compaction gets the left line's choices whole on its very first run, before server hears", async () => {
+		const { agent, worker } = await startSession("G1-existing");
 		const alice = await s.n.person("Alice");
 		const loc1 = { machine: MACHINE, folder: ids.folder("/tmp/loc-1") };
 		const loc2 = { machine: MACHINE, folder: ids.folder("/tmp/loc-2") };
-		await s.store.moveLocation({ agentThing: agent, conversation: ROOT_CONVERSATION, location: loc1 }, context);
+		const comp1 = { enabled: true, keepRecentTokens: 1111 };
+		const comp2 = { enabled: true, keepRecentTokens: 4321 };
 
-		faux.setResponses([fauxAssistantMessage("r1"), fauxAssistantMessage("b1"), fauxAssistantMessage("r2")]);
-		await sendPerson(worker, session, alice, ["on root"], "ex-1");
-		await waitIdle(worker, ROOT_CONVERSATION);
-
-		// Move A -> B (fresh), wait for server to catch up so A's old settings row is ended.
-		const m1 = await moveAs(worker, { requestId: "ex-m1", to: { kind: "fresh" }, onRunning: { kind: "refuse" } });
-		assert.equal(m1.kind, "moved");
-		const lineB = m1.conversation;
-		await eventually(async () => (await serverMain(agent)) === lineB);
-
-		// Change model, compaction, and location on B.
-		const compB = { enabled: true, keepRecentTokens: 4321 };
-		await s.store.setModel(
-			{ agentThing: agent, conversation: lineB, model: { provider: providerId, model: MODEL_2, thinking: "high" } },
-			context,
-		);
-		await s.store.moveLocation({ agentThing: agent, conversation: lineB, location: loc2 }, context);
-		await s.store.setCompaction({ agentThing: agent, conversation: lineB, compaction: compB }, context);
 		const open = await worker.harness(context);
-		await eventually(async () => {
-			const b = await open.durable.snapshot(AgentDoc, conversationId(lineB), context);
-			return b?.model?.modelId === MODEL_2 && b?.compaction?.keepRecentTokens === 4321;
-		});
-
-		// Hold server reports so the server has NOT heard when we move B -> A (existing!).
+		// Hold server reports (fail non-move reports) so the server keeps BOTH `ROOT` and `lineB` in `conversations`
+		// with DIFFERENT explicit choices for all three (model, location, compaction) on server settings AND Durable!
 		const reportGate = makeGate();
 		const reportSeen = Promise.withResolvers<void>();
 		reportHook = async (args, callCtx, real) => {
 			if (args.report.main === ROOT_CONVERSATION) {
 				reportSeen.resolve();
 				await reportGate.promise;
+				return real(args, callCtx);
 			}
-			return real(args, callCtx);
+			throw invalid("args", "server paused during F6 setup");
 		};
+
+		const lineB = conversationKey(
+			(await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context)).id,
+		);
+		await s.store.setMain({ agentThing: agent, conversation: lineB }, context);
+		await eventually(async () => (await workerMain(worker)) === lineB);
+
+		await s.store.setModel(
+			{ agentThing: agent, conversation: lineB, model: { provider: providerId, model: MODEL_2, thinking: "high" } },
+			context,
+		);
+		await s.store.moveLocation({ agentThing: agent, conversation: lineB, location: loc2 }, context);
+		await s.store.setCompaction({ agentThing: agent, conversation: lineB, compaction: comp2 }, context);
+
+		// Give the existing target `ROOT` conflicting explicit choices for all three!
+		await s.store.setModel(
+			{
+				agentThing: agent,
+				conversation: ROOT_CONVERSATION,
+				model: { provider: providerId, model: MODEL_1, thinking: "off" },
+			},
+			context,
+		);
+		await s.store.moveLocation({ agentThing: agent, conversation: ROOT_CONVERSATION, location: loc1 }, context);
+		await s.store.setCompaction({ agentThing: agent, conversation: ROOT_CONVERSATION, compaction: comp1 }, context);
+
+		await eventually(async () => {
+			const b = await open.durable.snapshot(AgentDoc, conversationId(lineB), context);
+			const r = await open.durable.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context);
+			const reg = await worker.host.registry(SessionSettings, context);
+			const cur = reg.value;
+			return (
+				b?.model?.modelId === MODEL_2 &&
+				b?.thinkingLevel === "high" &&
+				b?.compaction?.keepRecentTokens === 4321 &&
+				r?.model?.modelId === MODEL_1 &&
+				r?.compaction?.keepRecentTokens === 1111 &&
+				cur?.known === true &&
+				cur.conversations.get(lineB)?.location?.folder === loc2.folder &&
+				cur.conversations.get(ROOT_CONVERSATION)?.location?.folder === loc1.folder
+			);
+		});
+
+		// Confirm target ROOT still holds conflicting explicit choices on both server settings and Durable before the move.
+		const beforeTarget = (
+			await s.store.settings.one.page({ agentThing: agent, conversation: ROOT_CONVERSATION }, 1, context)
+		).items[0];
+		assert.equal(beforeTarget?.model?.model, MODEL_1);
+		assert.deepEqual(beforeTarget?.location, loc1);
+		assert.deepEqual(beforeTarget?.compaction, comp1);
+
+		let firstRunLocation: unknown;
+		let firstRunModel: string | undefined;
+		let firstRunThinking: string | undefined;
+		let firstRunCompaction: number | undefined;
+		faux.setResponses([
+			async () => {
+				firstRunLocation = await open.location(ROOT_CONVERSATION, context);
+				const agentSnap = await open.durable.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context);
+				firstRunModel = agentSnap?.model?.modelId;
+				firstRunThinking = agentSnap?.thinkingLevel;
+				firstRunCompaction = agentSnap?.compaction?.keepRecentTokens;
+				return fauxAssistantMessage("root answered with lineB choices");
+			},
+		]);
 
 		const m2 = await moveAs(
 			worker,
@@ -627,67 +672,41 @@ describe("guarantee 1: one main line; worker, server and SessionSummary agree; c
 		);
 		assert.equal(m2.kind, "moved");
 		assert.equal(m2.conversation, ROOT_CONVERSATION);
+		await waitIdle(worker, ROOT_CONVERSATION);
 		await reportSeen.promise;
 
-		// Server still thinks main is lineB, yet worker already runs ROOT on MODEL_2, compB, and loc2!
+		// Before server hears: first run ALREADY used lineB's model, thinking, compaction, and folder (NOT ROOT's old ones)!
 		assert.equal(await serverMain(agent), lineB);
-		await waitIdle(worker, ROOT_CONVERSATION);
-		const rootAgent = await open.durable.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context);
-		assert.equal(rootAgent?.model?.modelId, MODEL_2);
-		assert.equal(rootAgent?.thinkingLevel, "high");
-		assert.equal(rootAgent?.compaction?.keepRecentTokens, 4321);
-		assert.deepEqual(await open.location(ROOT_CONVERSATION, context), loc2);
+		assert.equal(firstRunModel, MODEL_2, "first run on existing target must use left line's model");
+		assert.equal(firstRunThinking, "high", "first run on existing target must use left line's thinking");
+		assert.equal(firstRunCompaction, 4321, "first run on existing target must use left line's compaction");
+		assert.deepEqual(firstRunLocation, loc2, "first run on existing target must use left line's folder");
 
-		// Release report and verify server catches up cleanly.
+		// Release report and verify server replaced ROOT's conflicting settings row whole with lineB's choices.
 		reportGate.resolve();
 		reportHook = undefined;
 		await eventually(async () => (await serverMain(agent)) === ROOT_CONVERSATION);
-
-		// Now test preserving a fresh choice explicitly written for target before report.main arrives:
-		// Seed a fresh existing target line C that has a server row (as if a person already picked MODEL_1/loc1 for C).
-		const m3 = await moveAs(worker, { requestId: "ex-m3", to: { kind: "fresh" }, onRunning: { kind: "refuse" } });
-		assert.equal(m3.kind, "moved");
-		const lineC = m3.conversation;
-		await eventually(async () => (await serverMain(agent)) === lineC);
-
-		// Move C -> ROOT while holding the report; before releasing, move ROOT's choice directly?
-		// Better: test store.report directly with an explicit choice already set on target row before report.main lands.
-		await s.store.moveLocation({ agentThing: agent, conversation: lineC, location: loc2 }, context);
-		const customGate = makeGate();
-		const customSeen = Promise.withResolvers<void>();
-		reportHook = async (args, callCtx, real) => {
-			if (args.report.main === ROOT_CONVERSATION) {
-				customSeen.resolve();
-				await customGate.promise;
-			}
-			return real(args, callCtx);
-		};
-		// Pretend ROOT still had a server conversation row and someone picked MODEL_1 + loc1 for ROOT before the report.
-		const m4 = await moveAs(worker, {
-			requestId: "ex-m4",
-			to: { kind: "existing", conversation: ROOT_CONVERSATION },
-			onRunning: { kind: "refuse" },
-		});
-		assert.equal(m4.kind, "moved");
-		await customSeen.promise;
-		// Even if someone updated session default or ROOT directly on server before report.main = ROOT lands,
-		// test via a conversation that already has a server row (lineC -> ROOT): give ROOT an explicit setting via a
-		// prior non-ended conversation row by calling store.report with main=ROOT after setting ROOT's model directly.
-		customGate.resolve();
-		reportHook = undefined;
-		await eventually(async () => (await serverMain(agent)) === ROOT_CONVERSATION);
+		const rootSettings = (
+			await s.store.settings.one.page({ agentThing: agent, conversation: ROOT_CONVERSATION }, 1, context)
+		).items[0];
+		assert.equal(rootSettings?.model?.model, MODEL_2);
+		assert.equal(rootSettings?.model?.thinking, "high");
+		assert.deepEqual(rootSettings?.location, loc2);
+		assert.deepEqual(rootSettings?.compaction, comp2);
 	});
 
-	it("server report.main preserves an explicit model/location/compaction already chosen for the new line", async () => {
-		const session = await s.session("G1-preserve-choice");
+	it("F6: server report.main replaces any explicit model, location, and compaction on the target with the left line's choices whole", async () => {
+		const session = await s.session("G1-replace-choice");
 		const agent = await s.agentOf(session);
-		const locA = { machine: MACHINE, folder: ids.folder("/tmp/preserve-a") };
-		const locB = { machine: MACHINE, folder: ids.folder("/tmp/preserve-b") };
+		const locA = { machine: MACHINE, folder: ids.folder("/tmp/left-a") };
+		const locB = { machine: MACHINE, folder: ids.folder("/tmp/target-b") };
+		const compA = { enabled: true, keepRecentTokens: 2222 };
+		const compB = { enabled: true, keepRecentTokens: 9999 };
 		const branch = ids.conversation("77");
-		const inc = "inc-preserve";
+		const inc = "inc-replace";
 		s.current.set(session, inc);
 
-		// Report both ROOT and branch so branch exists in conversations table, then pick explicit choices on both.
+		// Report both ROOT and branch so branch exists in conversations table, then pick DIFFERENT explicit choices on both.
 		await s.store.report(
 			{
 				session,
@@ -727,23 +746,25 @@ describe("guarantee 1: one main line; worker, server and SessionSummary agree; c
 			{
 				agentThing: agent,
 				conversation: ROOT_CONVERSATION,
-				model: { provider: providerId, model: MODEL_1, thinking: "off" },
+				model: { provider: providerId, model: MODEL_1, thinking: "low" },
 			},
 			context,
 		);
 		await s.store.moveLocation({ agentThing: agent, conversation: ROOT_CONVERSATION, location: locA }, context);
-		// Person chooses MODEL_2 and locB on `branch` BEFORE the report announcing main=branch arrives.
+		await s.store.setCompaction({ agentThing: agent, conversation: ROOT_CONVERSATION, compaction: compA }, context);
+		// Target `branch` has DIFFERENT explicit choices for all three before report.main arrives.
 		await s.store.setModel(
 			{
 				agentThing: agent,
 				conversation: branch,
-				model: { provider: providerId, model: MODEL_2, thinking: "medium" },
+				model: { provider: providerId, model: MODEL_2, thinking: "high" },
 			},
 			context,
 		);
 		await s.store.moveLocation({ agentThing: agent, conversation: branch, location: locB }, context);
+		await s.store.setCompaction({ agentThing: agent, conversation: branch, compaction: compB }, context);
 
-		// Report arrives switching main to `branch`.
+		// Report arrives switching main to `branch`: left line's choices replace `branch`'s whole (matching setMain).
 		const ans = await s.store.report(
 			{
 				session,
@@ -755,11 +776,13 @@ describe("guarantee 1: one main line; worker, server and SessionSummary agree; c
 		assert.equal(ans.kind, "applied");
 		assert.equal(await serverMain(agent), branch);
 		const row = (await s.store.settings.one.page({ agentThing: agent, conversation: branch }, 1, context)).items[0];
-		assert.equal(row?.model?.model, MODEL_2, "explicit model on new line must not be overwritten");
-		assert.deepEqual(row?.location, locB, "explicit location on new line must not be overwritten");
+		assert.equal(row?.model?.model, MODEL_1, "left line's model replaces target's");
+		assert.equal(row?.model?.thinking, "low", "left line's thinking replaces target's");
+		assert.deepEqual(row?.location, locA, "left line's location replaces target's");
+		assert.deepEqual(row?.compaction, compA, "left line's compaction replaces target's");
 		const agentRow = (await s.store.agents.one.page({ agentThing: agent }, 1, context)).items[0];
-		assert.equal(agentRow?.model?.model, MODEL_2, "session default model follows new main's preserved choice");
-		assert.deepEqual(agentRow?.location, locB, "session default location follows new main's preserved choice");
+		assert.equal(agentRow?.model?.model, MODEL_1, "session default model stays left line's");
+		assert.deepEqual(agentRow?.location, locA, "session default location stays left line's");
 	});
 });
 

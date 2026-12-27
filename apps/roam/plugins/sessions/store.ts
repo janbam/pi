@@ -496,15 +496,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							});
 						// What it had chosen when it was main before may be given up since, so it is replaced whole. Written
 						// apart from the move, a choice made in between would be lost, or a run start on the old one.
-						if (conversation !== row.main) {
-							const left = await tx.get(settings, { agentThing, conversation: row.main });
-							const session = row.model === null ? UNSET : ({ kind: "set", value: row.model } as const);
-							await choose(tx, { ...row, main: conversation }, conversation, {
-								model: left?.model.kind === "set" ? left.model : session,
-								location: left?.location ?? UNSET,
-								compaction: left?.compaction ?? UNSET,
-							});
-						}
+						if (conversation !== row.main) await copyMainChoices(tx, row, conversation);
 						// Its row from now on, as a report then updates it (the first time it is named main).
 						if ((await tx.get(conversations, { agentThing, conversation })) === undefined)
 							tx.put(conversations, unreported(agentThing, conversation, MAIN_NAME, 0));
@@ -711,6 +703,19 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			}
 		}
 
+		/** Copies the left main line's choices whole onto `nextMain`, replacing whatever `nextMain` had chosen before. */
+		async function copyMainChoices(tx: Tx, row: AgentLine, nextMain: ConversationKey): Promise<AgentLine> {
+			const left = await tx.get(settings, { agentThing: row.agentThing, conversation: row.main });
+			const session = row.model === null ? UNSET : ({ kind: "set", value: row.model } as const);
+			const nextRow = { ...row, main: nextMain };
+			await choose(tx, nextRow, nextMain, {
+				model: left?.model.kind === "set" ? left.model : session,
+				location: left?.location ?? UNSET,
+				compaction: left?.compaction ?? UNSET,
+			});
+			return nextRow;
+		}
+
 		/**
 		 * Applies `report` (the fence let it through) over `row`: a whole one replaces the observed state, its unnamed
 		 * conversations removed with their choices (never the main one or a registered subagent: `ended`); changes set
@@ -720,34 +725,15 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		async function apply(tx: Tx, row: AgentLine, incarnation: string, report: Report): Promise<void> {
 			const { agentThing } = row;
 			let effectiveRow = row;
-			let mainPatch: Partial<AgentLine> = {};
-			// Worker-owned main (`MainDoc`): record ownership and copy the left line's choices onto the new main,
-			// preserving any choice already explicitly set on the new line before this report arrived.
+			// Worker-owned main (`MainDoc`): record ownership and replace the new main's choices whole with the left
+			// line's, matching `setMain`.
 			if (report.main !== undefined) {
 				tx.put(mainOwned, { agentThing });
 				const nextMain = report.main;
-				const targetRow = await tx.get(settings, { agentThing, conversation: nextMain });
-				if (nextMain !== row.main && !targetRow?.name) {
-					const left = await tx.get(settings, { agentThing, conversation: row.main });
-					const session = row.model === null ? UNSET : ({ kind: "set", value: row.model } as const);
-					const model =
-						targetRow?.model.kind === "set" ? targetRow.model : left?.model.kind === "set" ? left.model : session;
-					const location = targetRow?.location.kind === "set" ? targetRow.location : (left?.location ?? UNSET);
-					const compaction =
-						targetRow?.compaction.kind === "set" ? targetRow.compaction : (left?.compaction ?? UNSET);
-					effectiveRow = { ...row, main: nextMain };
-					await choose(tx, effectiveRow, nextMain, { model, location, compaction });
+				if (nextMain !== row.main && !(await tx.get(settings, { agentThing, conversation: nextMain }))?.name) {
+					effectiveRow = await copyMainChoices(tx, row, nextMain);
 					if ((await tx.get(conversations, { agentThing, conversation: nextMain })) === undefined)
 						tx.put(conversations, unreported(agentThing, nextMain, MAIN_NAME, 0));
-					mainPatch = {
-						main: nextMain,
-						...(targetRow?.model.kind === "set"
-							? { model: targetRow.model.value, provider: providerOf(targetRow.model.value) }
-							: {}),
-						...(targetRow?.location.kind === "set"
-							? { location: targetRow.location.value, machine: machineOf(targetRow.location.value) }
-							: {}),
-					};
 				}
 			}
 			// The rows there are: a whole report reads them all (it removes those it doesn't name); a change names only
@@ -779,7 +765,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				agents,
 				{ agentThing },
 				{
-					...mainPatch,
+					...(effectiveRow.main !== row.main ? { main: effectiveRow.main } : {}),
 					incarnation,
 					seq: report.seq,
 					run: report.run ?? row.run,
