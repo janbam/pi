@@ -1,8 +1,8 @@
 // Safe move of a session's main conversation (`MainLine`, target §9): one serialized operation per session worker.
 // The worker's Durable `MainDoc` owns `main`, and the server follows via `OwnAgent.report`. Every move is ONE Durable
 // commit: re-check preconditions, copy `from`'s model/thinking/compaction onto `to`, transfer queued inputs with
-// optional `first` and start `to`'s run (`transferInbox`), carry unheard chat, write `MainDoc` and `MainMoveDoneDoc`.
-// Afterwards, stop only the recorded `leaving` run (or let the `afterTools` net terminate a tool's own run).
+// optional `first` and start `to`'s run (`transferInbox`), carry unheard chat, abort-mark any stopped left run (or
+// record a self-moving run in `leaving` for the `afterTools` net), and write `MainDoc` and `MainMoveDoneDoc`.
 
 import {
 	awaitWithContext,
@@ -86,6 +86,8 @@ export type MoveInput =
 
 /**
  * How a move handles an active run on the line being left.
+ * `stop` marks the run aborted in the move commit and returns once committed; a tool that ignores its abort signal may
+ * still be running.
  * `terminate` is for direct tools only (code-mode calls have their own nested task id and are refused as `not_alone`).
  */
 export type MoveRunningPolicy =
@@ -176,24 +178,8 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 		const runtime = self.registry(WorkerRuntime);
 		const harnesses = self.registry(SessionHarness);
 		const settings = self.registry(SessionSettings);
-		const queue = moveQueue();
-		let facetCtx: Context | undefined;
-		let facetRetired = false;
-		const liveReady = Promise.withResolvers<Context>();
-
-		// Never borrow a foreign caller's context once the mover's facet has retired.
-		const requireFacet = (): Context => {
-			facetCtx?.abortSignal?.throwIfAborted();
-			if (facetRetired || facetCtx === undefined) {
-				throw new DOMException("sessions: main-line mover retired", "AbortError");
-			}
-			return facetCtx;
-		};
-		const preCommitCtx = (callerCtx: Context, ownCtx: Context): Context => {
-			const signals = [callerCtx.abortSignal, ownCtx.abortSignal].filter((s): s is AbortSignal => s !== undefined);
-			if (signals.length === 0) return callerCtx;
-			return withAbortSignal(signals.length === 1 ? signals[0]! : AbortSignal.any(signals), callerCtx);
-		};
+		let tail: Promise<void> = Promise.resolve();
+		const live = Promise.withResolvers<Context>();
 
 		// Safety net for Guarantee 6: zero storage reads on never-moved sessions.
 		self.contribute(HarnessPlugins, [
@@ -207,10 +193,10 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 							if (open === undefined || !open.hasMainDoc()) return undefined;
 							const main = await api.snapshot(MainDoc, ctx);
 							if (main === undefined || main.main === null || main.leaving.length === 0) return undefined;
-							const live = await api.snapshot(LiveDoc, api.conversationId, ctx);
-							if (live?.run === undefined) return undefined;
+							const liveDoc = await api.snapshot(LiveDoc, api.conversationId, ctx);
+							if (liveDoc?.run === undefined) return undefined;
 							const key = conversationKey(api.conversationId);
-							const match = main.leaving.find((e) => e.conversation === key && sameLeftRun(e.run, live.run!));
+							const match = main.leaving.find((e) => e.conversation === key && sameLeftRun(e.run, liveDoc.run!));
 							return match === undefined
 								? undefined
 								: { tasks: [hookTask(TerminateLeftRun, { conversation: match.conversation, run: match.run })] };
@@ -221,13 +207,8 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 		]);
 
 		self.onLive(async (ctx) => {
-			facetCtx = ctx;
-			liveReady.resolve(ctx);
-			try {
-				await untilAborted(ctx);
-			} finally {
-				facetRetired = true;
-			}
+			live.resolve(ctx);
+			await untilAborted(ctx);
 		});
 
 		const endedRefusal = (open: OpenHarness): MoveMainResult => ({
@@ -241,11 +222,21 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 
 		self.contribute(MainLine, {
 			move: async (request, ctx) => {
-				if (facetRetired) requireFacet();
-				const ownCtx = facetCtx ?? (await awaitWithContext(liveReady.promise, ctx));
-				const workCtx = preCommitCtx(ctx, ownCtx);
-				return queue.enqueue(workCtx, ownCtx, async (handoff) => {
-					requireFacet();
+				// Use the facet's own live context and its retirement signal so a retired mover never commits.
+				const ownCtx = await awaitWithContext(live.promise, ctx);
+				ownCtx.abortSignal?.throwIfAborted();
+				const workCtx = ownCtx.abortSignal === undefined ? ctx : withAbortSignal(ownCtx.abortSignal, ctx);
+
+				const prev = tail;
+				let release!: () => void;
+				const slot = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+				tail = prev.then(() => slot);
+				let committed: Promise<MoveMainResult> | undefined;
+				try {
+					await awaitWithContext(prev, workCtx);
+					workCtx.abortSignal?.throwIfAborted();
 					const open = (await until(harnesses, (v) => v !== undefined, workCtx))!;
 					if (isEnded(open)) return endedRefusal(open);
 
@@ -274,72 +265,65 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 							? undefined
 							: await prepareInput(open, runtime.value.session, from, request, ctx);
 					workCtx.abortSignal?.throwIfAborted();
-					requireFacet();
 
-					// Step 1 ("Before"): validate or create the destination line (idle, empty, copying `from`'s agent).
-					const preparedTarget = await prepareTarget(open, from, request, workCtx);
-					if (preparedTarget.kind !== "target") return preparedTarget;
-					const toKey = preparedTarget.key;
+					// Step 1 ("Before"): create a fork or fresh destination line; existing targets are validated in the commit.
+					let toKey: ConversationKey;
+					if (request.to.kind === "existing") {
+						toKey = request.to.conversation;
+					} else {
+						const created = await createTarget(open, from, request.to, workCtx);
+						if (created === undefined) return { kind: "refused", reason: "invalid_target", main: from };
+						toKey = created;
+					}
 
 					await primeChat(open, conversationId(from), workCtx);
 					workCtx.abortSignal?.throwIfAborted();
-					const commitCtx = requireFacet();
 
-					// Steps 2 & 3: commit + waiting for any marked left run keep the queue slot until settled even if caller cancels.
-					return handoff(async () => {
-						const committed = await commitMove(open, settings, from, toKey, request, prepared, commitCtx);
-						if (committed.kind !== "moved") return committed;
-						open.durable.resume();
-						if (committed.stopTaskId !== undefined)
-							await open.durable.waitForTask(committed.stopTaskId, commitCtx);
-						return { kind: "moved", conversation: committed.conversation, from: committed.from, replayed: false };
+					// Step 2: run the commit under the facet's own context; caller abort cannot release the slot until it settles.
+					committed = commitMove(open, settings, from, toKey, request, prepared, ownCtx).then((result) => {
+						if (result.kind === "moved") open.durable.resume();
+						return result;
 					});
-				});
+					committed.finally(release).catch((error: unknown) => {
+						if (workCtx.abortSignal?.aborted === true && ownCtx.abortSignal?.aborted !== true) {
+							reportError("sessions: a move", error, workCtx);
+						}
+					});
+					return await awaitWithContext(committed, workCtx);
+				} finally {
+					if (committed === undefined) release();
+				}
 			},
 		});
 	});
 }
 
-/** Validates an existing target or creates the fork/fresh line (copying `from`'s agent). */
-async function prepareTarget(
+/** Creates a `fresh` or `fork` destination line copying `from`'s agent (`undefined`: invalid fork source or entry). */
+async function createTarget(
 	open: OpenHarness,
 	from: ConversationKey,
-	request: MoveMainRequest,
+	to: Exclude<MoveTarget, { readonly kind: "existing" }>,
 	ctx: Context,
-): Promise<{ readonly kind: "target"; readonly key: ConversationKey } | MoveMainResult> {
-	if (request.to.kind === "existing") {
-		const targetKey = request.to.conversation;
-		const record = await open.durable.commit((tx) => tx.conversation(conversationId(targetKey)), ctx);
-		if (record === undefined || record.owner !== undefined) {
-			return { kind: "refused", reason: "invalid_target", main: from };
-		}
-		if (targetKey === from && request.input !== undefined) {
-			return { kind: "refused", reason: "invalid_target", main: from };
-		}
-		return { kind: "target", key: targetKey };
-	}
+): Promise<ConversationKey | undefined> {
 	const snap = await open.durable.snapshot(AgentDoc, conversationId(from), ctx);
 	const agent = {
 		model: snap?.model ?? null,
 		thinkingLevel: snap?.thinkingLevel ?? null,
 		compaction: snap?.compaction ?? null,
 	};
-	if (request.to.kind === "fresh") {
+	if (to.kind === "fresh") {
 		const created = await open.durable.createConversation({ ownership: { kind: "ownerless" }, agent }, ctx);
-		return { kind: "target", key: conversationKey(created.id) };
+		return conversationKey(created.id);
 	}
-	const sourceId = conversationId(request.to.conversation);
+	const sourceId = conversationId(to.conversation);
 	const source = await open.durable.conversation(sourceId, ctx);
 	const sourceRec =
 		source === undefined ? undefined : await open.durable.commit((tx) => tx.conversation(sourceId), ctx);
-	if (source === undefined || sourceRec?.owner !== undefined) {
-		return { kind: "refused", reason: "invalid_target", main: from };
-	}
-	const found = (await source.entries({ minEntryId: request.to.at, maxEntryId: request.to.at }, 1, undefined, ctx))
-		.items[0];
-	if (found === undefined) return { kind: "refused", reason: "invalid_target", main: from };
-	const forked = await source.fork(request.to.at, { ownership: { kind: "ownerless" }, agent }, ctx);
-	return { kind: "target", key: conversationKey(forked.id) };
+	if (source === undefined || sourceRec?.owner !== undefined) return undefined;
+	const found = (await source.entries({ minEntryId: to.at, maxEntryId: to.at }, 1, undefined, ctx)).items[0];
+	if (found === undefined) return undefined;
+	const forked = await source.fork(to.at, { ownership: { kind: "ownerless" }, agent }, ctx);
+	return conversationKey(forked.id);
 }
 
 /** Single atomic Durable commit: preconditions, agent copy, `transferInbox`, chat transfer, `MainDoc`, and `MainMoveDoneDoc`. */
@@ -351,15 +335,7 @@ async function commitMove(
 	request: MoveMainRequest,
 	prepared: PreparedInput | undefined,
 	ctx: Context,
-): Promise<
-	| {
-			readonly kind: "moved";
-			readonly conversation: ConversationKey;
-			readonly from: ConversationKey;
-			readonly stopTaskId?: TaskId;
-	  }
-	| { readonly kind: "refused"; readonly reason: MoveRefusalReason; readonly main: ConversationKey }
-> {
+): Promise<MoveMainResult> {
 	const toId = conversationId(to);
 	return open.durable.commit(async (tx) => {
 		// Table reads before any table write: verify destination exists and is ownerless, and read any task to abort.
@@ -384,7 +360,7 @@ async function commitMove(
 			// Record same-line no-op under `requestId` so a later retry after another move replays instead of moving back;
 			// leaves `MainDoc` untouched.
 			await tx.doc(MainMoveDoneDoc, request.requestId, { from, to: from });
-			return { kind: "moved", conversation: from, from };
+			return { kind: "moved", conversation: from, from, replayed: false };
 		}
 
 		const fromLive = await tx.doc(LiveDoc, fromId);
@@ -420,10 +396,11 @@ async function commitMove(
 
 		// Mark the left run aborted inside this same commit so it can neither cross another boundary nor resume after crash.
 		if (stopTaskId !== undefined) {
+			const runKey = runKeyOf(fromLive.run!);
 			await open.durable.markTaskAborted(tx, stopTaskId);
 			const stops = await tx.doc(StopsDoc, fromId);
 			stops.count++;
-			stops.run = runKeyOf(fromLive.run!);
+			stops.run = runKey;
 		}
 		const leftRun: LeftRun | undefined =
 			fromLive.run !== undefined && request.onRunning.kind === "terminate"
@@ -442,7 +419,7 @@ async function commitMove(
 		if (leftRun !== undefined && !doc.leaving.some((e) => sameEntry(e, leftRun))) doc.leaving.push(leftRun);
 
 		await tx.doc(MainMoveDoneDoc, request.requestId, { from, to });
-		return { kind: "moved", conversation: to, from, ...(stopTaskId === undefined ? {} : { stopTaskId }) };
+		return { kind: "moved", conversation: to, from, replayed: false };
 	}, ctx);
 }
 
@@ -507,49 +484,4 @@ async function pruneStaleLeaving(tx: Tx, doc: MainState): Promise<void> {
 
 function sameEntry(a: LeftRun, b: LeftRun): boolean {
 	return a.conversation === b.conversation && a.run.kind === b.run.kind && a.run.id === b.run.id;
-}
-
-/** Serialized queue separating caller cancellation from work ownership after `handoff`. */
-function moveQueue() {
-	let tail: Promise<void> = Promise.resolve();
-	const acquire = async (ctx: Context): Promise<() => void> => {
-		const prev = tail;
-		let release!: () => void;
-		const slot = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		tail = prev.then(() => slot);
-		try {
-			await awaitWithContext(prev, ctx);
-		} catch (error) {
-			release();
-			throw error;
-		}
-		return release;
-	};
-	return {
-		enqueue: async <T>(
-			ctx: Context,
-			ownCtx: Context,
-			body: (handoff: (work: () => Promise<T>) => Promise<T>) => Promise<T>,
-		): Promise<T> => {
-			const release = await acquire(ctx);
-			let handedOff = false;
-			try {
-				ctx.abortSignal?.throwIfAborted();
-				return await body((work) => {
-					handedOff = true;
-					const running = work();
-					running.finally(release).catch((error: unknown) => {
-						if (ctx.abortSignal?.aborted === true && ownCtx.abortSignal?.aborted !== true) {
-							reportError("sessions: a move", error, ctx);
-						}
-					});
-					return awaitWithContext(running, ctx);
-				});
-			} finally {
-				if (!handedOff) release();
-			}
-		},
-	};
 }

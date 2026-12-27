@@ -885,63 +885,63 @@ describe("guarantee 2: no run goes on where nobody sees it", () => {
 		await refused(sendPerson(worker, session, alice, ["stale to B"], "g2-stale-b", lineB), "forbidden");
 	});
 
-	it("stops only the recorded run left behind, never hitting a later question-answer run on the old line", async () => {
-		const { session, worker } = await startSession("G2-exact-run");
+	it("G3: onRunning: stop returns once committed and frees the queue even when a tool on the left line ignores its abort signal", async () => {
+		const { session, worker } = await startSession("G3-stuck-tool");
 		const alice = await s.n.person("Alice");
-		const run1Entered = Promise.withResolvers<void>();
-		const run1Gate = makeGate();
-		const qaEntered = Promise.withResolvers<void>();
-		const qaGate = makeGate();
+
+		toolEntered = Promise.withResolvers<void>();
+		// Gate intentionally ignores `ctx.abortSignal` to simulate a tool that never reacts to abort.
+		const stuckTool = makeGate();
+		toolGate = stuckTool;
+		let rootModelCallsAfterMove = 0;
+		let movedCommitted = false;
+
 		faux.setResponses([
-			async (_c, o) => {
-				run1Entered.resolve();
-				await waitGate(run1Gate, o?.signal);
-				return fauxAssistantMessage("run 1 finished naturally");
-			},
-			async (_c, o) => {
-				qaEntered.resolve();
-				await waitGate(qaGate, o?.signal);
-				return fauxAssistantMessage("qa answer survived");
+			fauxAssistantMessage([fauxToolCall("test_move", {})], { stopReason: "toolUse" }),
+			async (ctx) => {
+				const text = JSON.stringify(ctx.messages);
+				if (text.includes("first on B")) return fauxAssistantMessage("B answered");
+				if (movedCommitted) rootModelCallsAfterMove++;
+				return fauxAssistantMessage("UNEXPECTED ROOT");
 			},
 		]);
 
-		await sendPerson(worker, session, alice, ["original"], "g2-orig");
-		await run1Entered.promise;
+		await sendPerson(worker, session, alice, ["start stuck tool"], "g3-start");
+		await toolEntered.promise;
+
 		const open = await worker.harness(context);
+		const leftTaskId = (await open.durable.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))!.run!.taskId;
 
-		// Intercept `waitForTask` so run 1 finishes and a brand-new question-answer run starts on ROOT while move settles:
-		// the move marked ONLY run 1's taskId and must never touch the later QA run.
-		const realWaitForTask = open.durable.waitForTask.bind(open.durable);
-		let intercepted = false;
-		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async (id, ctx) => {
-			if (!intercepted) {
-				intercepted = true;
-				run1Gate.resolve();
-				const settled = await realWaitForTask(id, ctx);
-				// Simulate an allowed question-answer delivery starting a brand-new run on ROOT.
-				const rootConv = (await open.durable.conversation(ROOT_CONVERSATION_ID, context))!;
-				await rootConv.submit({ type: "input", content: "question answer", requestId: "qa-1" }, context);
-				await qaEntered.promise;
-				return settled;
-			}
-			return realWaitForTask(id, ctx);
-		};
+		// Move 1 commits and answers immediately even though the tool on ROOT ignores abort and stays blocked.
+		const m1 = await moveAs(
+			worker,
+			{
+				requestId: "g3-move-1",
+				to: { kind: "fresh" },
+				input: { kind: "person", parts: ["first on B"] },
+				onRunning: { kind: "stop" },
+			},
+			alice,
+		);
+		assert.equal(m1.kind, "moved", JSON.stringify(m1));
+		movedCommitted = true;
+		assert.equal((await open.durable.getTask(leftTaskId, context))?.abortRequested, true);
+		await waitIdle(worker, m1.conversation);
 
-		const moved = await moveAs(worker, {
-			requestId: "g2-exact-move",
+		// Move 2 works right away while ROOT's tool is still stuck, proving the queue slot was released at commit.
+		const m2 = await moveAs(worker, {
+			requestId: "g3-move-2",
+			from: m1.conversation,
 			to: { kind: "fresh" },
-			onRunning: { kind: "stop" },
+			onRunning: { kind: "refuse" },
 		});
-		assert.equal(moved.kind, "moved", JSON.stringify(moved));
-		assert.equal(intercepted, true);
+		assert.equal(m2.kind, "moved", JSON.stringify(m2));
+		assert.equal(await workerMain(worker), m2.conversation);
 
-		// The QA run must STILL be running (not aborted!) and finish cleanly when released.
-		const qaLive = await open.durable.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context);
-		assert.notEqual(qaLive?.run, undefined, "later QA run on old line must not be aborted");
-		qaGate.resolve();
+		// Once the stuck tool finally settles, the abort-marked left run ends with zero further model calls.
+		stuckTool.resolve();
 		await waitIdle(worker, ROOT_CONVERSATION);
-		const rootEntries = await allEntries(worker, ROOT_CONVERSATION);
-		assert.ok(rootEntries.some((e) => entryText(e).includes("qa answer survived")));
+		assert.equal(rootModelCallsAfterMove, 0);
 	});
 });
 
@@ -1149,21 +1149,17 @@ describe("guarantee 4: crash atomicity, idempotency, and server away", () => {
 		assert.equal(await workerMain(worker), ROOT_CONVERSATION);
 		assert.equal(await serverMain(agent), ROOT_CONVERSATION);
 
-		// Crash AFTER the one commit, BEFORE server hears and BEFORE waitForTask finishes!
+		// Crash AFTER the one commit, BEFORE server hears and BEFORE Durable resumes the left run's abort cleanup.
 		reportHook = async () => {
 			throw invalid("args", "server temporarily unreachable");
 		};
 		const open = await worker.harness(context);
-		const waitReached = Promise.withResolvers<void>();
-		const holdWait = makeGate();
-		const realWait = open.durable.waitForTask.bind(open.durable);
-		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async (id, ctx) => {
-			waitReached.resolve();
-			await holdWait.promise;
-			return realWait(id, ctx);
+		let skippedResume = false;
+		(open.durable as unknown as { resume: typeof open.durable.resume }).resume = () => {
+			skippedResume = true;
 		};
 
-		const movePromise = moveAs(
+		const moved = await moveAs(
 			worker,
 			{
 				requestId: "g4c-after",
@@ -1173,15 +1169,15 @@ describe("guarantee 4: crash atomicity, idempotency, and server away", () => {
 			},
 			alice,
 		);
-		await waitReached.promise;
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		assert.equal(skippedResume, true);
 
-		// Simulate sudden worker crash right here (before report applied and before waitForTask finished)!
+		// Simulate sudden worker crash right here (before report applied and before left run cleanup ran).
 		assert.equal(await serverMain(agent), ROOT_CONVERSATION, "server has not heard yet");
 		const crashed = worker;
-		holdWait.resolve();
+		runGate.resolve();
 		await crashed.stop(context);
 		stopped.push(crashed);
-		await movePromise.catch(() => {});
 
 		// Server is back; restart worker on the same Durable store.
 		reportHook = undefined;
@@ -1293,47 +1289,66 @@ describe("guarantee 5: concurrency, queue ownership, and caller cancellation", (
 		assert.deepEqual(r2, { kind: "refused", reason: "main_changed", main: r1.conversation });
 	});
 
-	it("caller cancellation before commit leaves without a trace; caller cancellation during stop keeps the queue slot until the work finishes", async () => {
-		const { session, worker } = await startSession("G5-cancel-slot");
-		const alice = await s.n.person("Alice");
-		const runGate = makeGate();
-		faux.setResponses([
-			async (_c, o) => {
-				await waitGate(runGate, o?.signal);
-				return fauxAssistantMessage("root run");
-			},
-		]);
-
-		await sendPerson(worker, session, alice, ["start"], "g5c-start");
-		await waitBusy(worker, ROOT_CONVERSATION);
-
-		// Pause the post-commit waitForTask of Move 1, cancel Move 1's caller, and start Move 2 immediately.
+	it("caller cancellation before commit leaves without a trace; caller cancellation during commit keeps the queue slot until the commit settles", async () => {
+		const { worker } = await startSession("G5-cancel-slot");
 		const open = await worker.harness(context);
-		const realWaitForTask = open.durable.waitForTask.bind(open.durable);
-		const stopEntered = Promise.withResolvers<void>();
-		const stopRelease = makeGate();
-		let move1StopFinished = false;
-		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async (id, ctx) => {
-			stopEntered.resolve();
-			await stopRelease.promise;
-			const result = await realWaitForTask(id, ctx);
-			move1StopFinished = true;
-			return result;
+		const mover = await moverOf(worker);
+
+		// 1. Caller cancels BEFORE commit (during target creation): releases slot immediately and leaves main untouched.
+		const realCreate = open.durable.createConversation.bind(open.durable);
+		const createEntered = Promise.withResolvers<void>();
+		const createRelease = makeGate();
+		let interceptCreate = true;
+		(open.durable as unknown as { createConversation: typeof open.durable.createConversation }).createConversation =
+			async (opts, ctx) => {
+				if (interceptCreate) {
+					interceptCreate = false;
+					createEntered.resolve();
+					await waitGate(createRelease, ctx.abortSignal);
+					ctx.abortSignal?.throwIfAborted();
+				}
+				return realCreate(opts, ctx);
+			};
+		const cancelPre = new AbortController();
+		const preMove = worker.host.root(
+			(ctx) => mover.move({ requestId: "g5c-pre", to: { kind: "fresh" }, onRunning: { kind: "refuse" } }, ctx),
+			withAbortSignal(cancelPre.signal, context),
+		);
+		await createEntered.promise;
+		cancelPre.abort(new Error("caller gave up before commit"));
+		await assert.rejects(() => preMove);
+		createRelease.resolve();
+		assert.equal(await workerMain(worker), ROOT_CONVERSATION);
+		assert.equal(await open.durable.snapshot(MainDoc, context), undefined);
+
+		// 2. Caller cancels DURING commit: Move 2 must wait in the queue until Move 1's commit finishes.
+		const realCommit = open.durable.commit.bind(open.durable);
+		const commitEntered = Promise.withResolvers<void>();
+		const commitRelease = makeGate();
+		let interceptCommit = true;
+		let move1CommitFinished = false;
+		(open.durable as unknown as { commit: typeof open.durable.commit }).commit = async (fn, ctx) => {
+			if (interceptCommit) {
+				interceptCommit = false;
+				commitEntered.resolve();
+				await commitRelease.promise;
+				const result = await realCommit(fn, ctx);
+				move1CommitFinished = true;
+				return result;
+			}
+			return realCommit(fn, ctx);
 		};
 
-		const mover = await moverOf(worker);
 		const cancel1 = new AbortController();
 		const move1 = worker.host.root(
-			(ctx) => mover.move({ requestId: "g5c-m1", to: { kind: "fresh" }, onRunning: { kind: "stop" } }, ctx),
+			(ctx) => mover.move({ requestId: "g5c-m1", to: { kind: "fresh" }, onRunning: { kind: "refuse" } }, ctx),
 			withAbortSignal(cancel1.signal, context),
 		);
-		await stopEntered.promise;
+		await commitEntered.promise;
 
-		// Cancel Move 1's caller while its post-commit stop is still running!
-		cancel1.abort(new Error("caller 1 gave up"));
+		cancel1.abort(new Error("caller 1 gave up during commit"));
 		await assert.rejects(() => move1);
 
-		// Start Move 2 right now: it MUST wait in the queue until Move 1's stop finishes!
 		let move2Resolved = false;
 		const move2 = moveAs(worker, {
 			requestId: "g5c-m2",
@@ -1345,15 +1360,13 @@ describe("guarantee 5: concurrency, queue ownership, and caller cancellation", (
 			return res;
 		});
 
-		// Give the event loop a tick; Move 2 must still be waiting on Move 1's queue slot.
 		await new Promise((r) => setTimeout(r, 40));
-		assert.equal(move2Resolved, false, "Move 2 must wait while canceled Move 1 finishes its commit+stop");
-		assert.equal(move1StopFinished, false);
+		assert.equal(move2Resolved, false, "Move 2 must wait while canceled Move 1 finishes its commit");
+		assert.equal(move1CommitFinished, false);
 
-		// Release Move 1's stop: Move 1 finishes cleanly and releases the slot; Move 2 then runs and sees main_changed.
-		stopRelease.resolve();
+		commitRelease.resolve();
 		const r2 = await move2;
-		assert.equal(move1StopFinished, true);
+		assert.equal(move1CommitFinished, true);
 		assert.equal(r2.kind, "refused");
 		assert.equal(r2.reason, "main_changed");
 		assert.notEqual(r2.main, ROOT_CONVERSATION);
@@ -2000,17 +2013,9 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		await sendPerson(worker, session, alice, ["run tool on root"], "f1-tb-1");
 		await toolEntered.promise;
 
-		// Trigger stop-move while the tool is at its boundary; release the tool right as waitForTask begins.
+		// Trigger stop-move while the tool is at its boundary: move returns once committed with the task abort-marked.
 		const open = await worker.harness(context);
-		const realWait = open.durable.waitForTask.bind(open.durable);
-		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async (id, ctx) => {
-			movedCommitted = true;
-			// Confirm the task is ALREADY marked `abortRequested` before any post-commit code runs!
-			const taskRec = await open.durable.getTask(id, ctx);
-			assert.equal(taskRec?.abortRequested, true, "left generation task must be abortRequested in the move commit");
-			toolGate!.resolve();
-			return realWait(id, ctx);
-		};
+		const leftTaskId = (await open.durable.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))!.run!.taskId;
 
 		const moved = await moveAs(
 			worker,
@@ -2023,6 +2028,10 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 			alice,
 		);
 		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		movedCommitted = true;
+		const taskRec = await open.durable.getTask(leftTaskId, context);
+		assert.equal(taskRec?.abortRequested, true, "left generation task must be abortRequested in the move commit");
+		toolGate!.resolve();
 		await waitIdle(worker, ROOT_CONVERSATION);
 		await waitIdle(worker, moved.conversation);
 
@@ -2074,15 +2083,9 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		await toolEntered.promise;
 
 		const open = await worker.harness(context);
-		const waitReached = Promise.withResolvers<void>();
-		const holdWait = makeGate();
-		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async () => {
-			waitReached.resolve();
-			await holdWait.promise;
-			return undefined as never;
-		};
+		(open.durable as unknown as { resume: typeof open.durable.resume }).resume = () => {};
 
-		const movePromise = moveAs(
+		const moved = await moveAs(
 			worker,
 			{
 				requestId: "f1-cs-move",
@@ -2092,16 +2095,14 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 			},
 			alice,
 		);
-		await waitReached.promise;
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
 
 		// Crash right after the commit!
 		crashedNow = true;
 		const crashedPath = worker.path;
 		toolGate.resolve();
-		holdWait.resolve();
 		await worker.stop(context);
 		stopped.push(worker);
-		await movePromise.catch(() => {});
 
 		const restarted = await workerOf(session, crashedPath);
 		const rOpen = await restarted.harness(context);
