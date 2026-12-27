@@ -99,7 +99,8 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
 - **Prompt cache:** `retention` is the tier the agents' requests ask for (`short` by default); "Keep cache warm" (on by
   default) has a session's worker send a conversation's last request again with a one-token cap before its cache entry
   expires, while pi-ai's policy says that pays off, for at most an hour after the request (half an hour once the run
-  settled).
+  settled). Another plugin ends it earlier for a session's idle conversations through `WarmingControl` on the worker;
+  the next response warms again.
 - **Image and classifier models:** a provider's image and classifier models (pi-ai's model types beside chat) are
   listed apart from its chat models: never in a picker or the agents' `models` list. Its catalog's are its account's,
   uncut, with its connection's `baseUrl`; `models.json` shapes chat models only. A typed model whose id a chat model of

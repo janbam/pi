@@ -53,6 +53,14 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 
 **At a merge** Code mode's card answers an empty `description` for a script that didn't fail, so nothing repeats the title. A new place that draws a description has to draw nothing for an empty one.
 
+## Stopping a session's cache warming (#92)
+
+**Promises** `WarmingControl.stopIdle` on a session's worker ends the prompt cache warming of every conversation not at work: no further refresh, one in flight aborted, the worker free to sleep. Nothing remembers it, so the next response warms again, whether a person, a wake-up or another agent asked for it.
+
+**Used by** `janbam.cache`.
+
+**At a merge** It relies on a run's `phase` being `idle` once the conversation's run ended, and on every response starting warming anew. If upstream gives a way to stop warming per session, take that and move the plugin there.
+
 ## Retired
 
 - #86, pinned semver and Vite: upstream has the same versions since 1.12.0.

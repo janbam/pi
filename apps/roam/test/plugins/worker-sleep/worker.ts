@@ -29,6 +29,7 @@ import {
 	WorkerBusy,
 } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { WarmingControl } from "@earendil-works/pi-roam/v1/worker/providers";
 import { Mailbox, WorkerSleepProbe } from "./contract.ts";
 import { workerSleepPlugin } from "./plugin.ts";
 
@@ -101,6 +102,7 @@ export default defineFacet((host, self) => {
 			object.onLive(async () => starting.set(0));
 			const harnesses = object.registry(SessionHarness);
 			const busy = object.registry(WorkerBusy);
+			const warming = object.registry(WarmingControl);
 			const harness = (ctx: Parameters<typeof until>[2]) => until(harnesses, (value) => value !== undefined, ctx);
 			return {
 				pid: constant(process.pid),
@@ -118,6 +120,10 @@ export default defineFacet((host, self) => {
 					(await harness(ctx))!.durable.commit((tx) => tx.signal(task as TaskId, Decision, request, allow), ctx),
 				signal: async ({ task, request, allow }, ctx) =>
 					(await harness(ctx))!.durable.signal(task as TaskId, Decision, request, allow, ctx),
+				stopWarming: async () => {
+					warming.value!.stopIdle();
+					return null;
+				},
 				inspect: async (_args, ctx) => {
 					const durable = (await harness(ctx))!.durable;
 					const root = (await durable.root(ctx))!;

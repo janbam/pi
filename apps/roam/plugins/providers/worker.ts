@@ -28,7 +28,7 @@ import {
 import { CacheWarming } from "./cache-warming.ts";
 import { CompatibleStreams, compatibleProvider } from "./compatible-requests.ts";
 import { builtInKindOf, CompatibleKind, ModelProvider, type ProviderId, type ProviderTypeId } from "./contract.ts";
-import { ModelProviderCode, type ModelProviderRequests, TypedModels } from "./contract.worker.ts";
+import { ModelProviderCode, type ModelProviderRequests, TypedModels, WarmingControl } from "./contract.worker.ts";
 import { BUILT_IN_PROVIDERS, providerTypeOf } from "./kinds.ts";
 import { modelMentionWorker } from "./model-expansion.ts";
 import { ModelsInUse } from "./models-in-use.ts";
@@ -41,6 +41,7 @@ export default defineFacet((host, self) => {
 	host.serve(ModelProviderCode, { compose: firstByKey((entry: ModelProviderRequests) => entry.kind) });
 	// The worker's own contribution is the one.
 	host.serve(TypedModels, { compose: (table) => table[0]?.value });
+	host.serve(WarmingControl, { compose: (table) => table[0]?.value });
 	// Each built-in kind made when a thing of it is first held: making the 44 (9 versions each) took about 20 ms of every
 	// worker's start.
 	for (const { providerType } of BUILT_IN_PROVIDERS) {
@@ -77,6 +78,7 @@ export default defineFacet((host, self) => {
 			async () => warming,
 			() => warming.close(),
 		);
+		object.contribute(WarmingControl, { stopIdle: () => warming.stopIdle() });
 		const inUse = new ModelsInUse(
 			() => settings.value,
 			(kind) => code.value.get(kind)?.value,

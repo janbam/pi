@@ -17,6 +17,8 @@
 // warming, nobody answers it; a top-level one goes idle.
 // A request of the conversation, and its compaction (whose summary is a request of the same model), end its run before
 // they are sent (Durable's `beforeRequest`, `beforeCompact`), so a refresh never overlaps them.
+// Another plugin ends the idle runs through `WarmingControl` (`stopIdle`): nothing remembers it, so whatever makes the
+// agent work again (a person, a wake-up, another agent) warms again with its first response.
 
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, reportError } from "@earendil-works/pi-roam/v1";
@@ -218,6 +220,16 @@ export class CacheWarming {
 		const harness = this.#host.harness();
 		for (const run of [...this.#runs.values()]) {
 			if (run.harness !== harness || !this.#host.warm(run.request.provider)) this.#stop(run);
+		}
+	}
+
+	/**
+	 * Ends every idle run, a refresh in flight aborted (`WarmingControl.stopIdle`). A run still `streaming` goes on: its
+	 * conversation works, and its next response would warm again anyway.
+	 */
+	stopIdle(): void {
+		for (const run of [...this.#runs.values()]) {
+			if (run.phase === "idle") this.#stop(run);
 		}
 	}
 

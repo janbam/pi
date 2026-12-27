@@ -23,7 +23,7 @@ export const Mailbox = workerSleepPlugin.remote("mailbox", {
  * `inspect` answers JSON of the worker and its Durable (`wake`, `WorkerBusy`, `pi.live`, the tasks, the gate's passes
  * and the tools' runs, the transcript); `answer` delivers a decision to a parked call's request in a transaction, as an
  * inbox's delivery does (which leaves a paused harness paused); `signal` delivers it with Durable's `signal()`, which
- * starts scheduling at once.
+ * starts scheduling at once; `stopWarming` ends the idle conversations' cache warming, as a plugin would.
  */
 export const WorkerSleepProbe = workerSleepPlugin.remote("probe", {
 	version: 1,
@@ -36,5 +36,6 @@ export const WorkerSleepProbe = workerSleepPlugin.remote("probe", {
 		inspect: method(obj({}), str()),
 		answer: method(obj({ task: int(), request: str(), allow: bool() }), str()),
 		signal: method(obj({ task: int(), request: str(), allow: bool() }), str()),
+		stopWarming: method(),
 	},
 });

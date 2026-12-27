@@ -2,7 +2,8 @@
 // Each model provider kind's request code, keyed by kind: a held model provider gets a provider only when its kind has
 // an entry here, and the code loads at its first request. The session's image and classifier models (`TypedModels`),
 // for another plugin's tools: listed and fetched for a call, then called through the harness's `Models`; and a chat
-// model no conversation chose, fetched the same way.
+// model no conversation chose, fetched the same way. And the session's prompt cache warming, for another plugin to stop
+// (`WarmingControl`).
 
 import type { Context, KindName, Provider, TableItem } from "@earendil-works/pi-roam/v1";
 import type { Api, Model, ModelTypeMap } from "@earendil-works/pi-roam/v1/worker";
@@ -42,4 +43,16 @@ export type TypedModelAccess = {
 /** The session's image and classifier models (see `TypedModelAccess`); `undefined` until the providers part is up. */
 export const TypedModels = providersPlugin.registry<TypedModelAccess, TypedModelAccess | undefined>("typed-models", {
 	version: 2,
+});
+
+/**
+ * What another plugin may do to the session's prompt cache warming: `stopIdle` ends it at once for every conversation
+ * whose run ended, a refresh in flight aborted, and lets the worker sleep. Nothing is remembered: a conversation's next
+ * response warms again, whoever asked for it. One at work is left alone.
+ */
+export type WarmingControls = { stopIdle(): void };
+
+/** The session's prompt cache warming (see `WarmingControls`); `undefined` until the providers part is up. */
+export const WarmingControl = providersPlugin.registry<WarmingControls, WarmingControls | undefined>("warming", {
+	version: 1,
 });
