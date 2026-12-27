@@ -2937,7 +2937,7 @@ export function edits(self: Self<PiRoamPrincipal>) {
 }
 ```
 
-For a switch, use `to: { kind: "existing", conversation }`, omit `input` and use `onRunning: { kind: "refuse" }`. On `refused`, show the reason. On `moved`, `conversation` is the destination. Use one plugin- and caller-scoped `requestId` per action; retry a lost reply with that same id. See [The main conversation](sessions.md#the-main-conversation) for all reasons, agent-initiated moves and `follow`. Do not also call `setMain`.
+For a switch, use `to: { kind: "existing", conversation }`, omit `input` and use `onRunning: { kind: "refuse" }`. On `refused`, show the reason. For `target_running`, tell the person that version is still stopping. They can switch once its run ends. On `moved`, `conversation` is the destination. Use one plugin- and caller-scoped `requestId` per action; retry a lost reply with that same id. See [The main conversation](sessions.md#the-main-conversation) for all reasons, agent-initiated moves and `follow`. Do not also call `setMain`.
 
 On the page, ask for a step by its committed entry id (a call's result works too). This can precede a switch: the request waits for the main transcript. If the switch is refused, call the returned function to cancel the waiting request.
 

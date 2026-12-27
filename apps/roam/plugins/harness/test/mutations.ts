@@ -8,6 +8,7 @@ import { type Mutation, mutate } from "../../../test/mutate.ts";
 const H = "plugins/harness";
 const PARTS = [`${H}/test/agent-parts.test.ts`];
 const RUNTIME = [`${H}/test/runtime.test.ts`];
+const MAIN_MOVE = ["plugins/sessions/test/main-move.test.ts"];
 const SETTINGS = [`${H}/test/settings.test.ts`];
 const AGAIN = [`${H}/test/again-when.test.ts`];
 const COMPOSE = [`${H}/test/compose.test.ts`];
@@ -170,6 +171,46 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: 'key = "1" as ConversationKey;',
 		tests: RUNTIME,
 		fails: "a send without a conversation goes to main",
+	},
+	{
+		rule: "main move: find a repeated input on a past line",
+		file: `${H}/place.ts`,
+		find: "new Set([main, ...doc.past])",
+		replace: "[main]",
+		tests: MAIN_MOVE,
+		fails: "unnamed retry after A -> B returns original submission",
+	},
+	{
+		rule: "main move: isolate a subagent's receipts",
+		file: `${H}/place.ts`,
+		find: "lookIn = [named];",
+		replace: "lookIn = [named, main];",
+		tests: MAIN_MOVE,
+		fails: "a subagent notice must not reuse main’s receipt",
+	},
+	{
+		rule: "main move: route a new delivery to main",
+		file: `${H}/place.ts`,
+		find: "if (options.toMain === true) dest = main;",
+		replace: "if (options.toMain === true) dest = undefined;",
+		tests: MAIN_MOVE,
+		fails: "new elevation follows main even without a follow link",
+	},
+	{
+		rule: "main move: refuse an ownerless line outside past",
+		file: `${H}/place.ts`,
+		find: "else if (doc.past.includes(named)) dest = followChain(doc, named);",
+		replace: "else dest = doc.past.includes(named) ? followChain(doc, named) : named;",
+		tests: MAIN_MOVE,
+		fails: "Missing expected rejection",
+	},
+	{
+		rule: "main move: mark a self-moving run aborted before resume",
+		file: `${H}/runtime.ts`,
+		find: "for (const taskId of toAbort) await durable.markTaskAborted(tx, taskId);",
+		replace: "",
+		tests: MAIN_MOVE,
+		fails: "restart must abort-mark the self-moving generation",
 	},
 	{
 		rule: "who is main: the session's location is the main conversation's",
@@ -613,15 +654,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an input named to a version nobody is shown is refused at its write",
 		file: `${H}/place.ts`,
-		find: '\t\t\t\t\tawait refuseUnshown(settings.value, tx, conversationId(named), options.requestId ?? "");\n',
+		find: 'await refuseUnshown(settings.value, tx, conversationId(named), options.requestId ?? "");',
 		replace: "",
 		tests: RUNTIME,
 	},
 	{
 		rule: "an input that names no conversation follows main when it moves before the write",
 		file: `${H}/place.ts`,
-		find: 'if (now?.known === true && now.main !== key) {\n\t\t\t\t\treturn { commit: false, result: { kind: "retry", next: now.main } };\n\t\t\t\t}',
-		replace: "",
+		find: "dest = named === undefined && now?.known === true ? now.main : key;",
+		replace: "dest = key;",
 		tests: RUNTIME,
 	},
 	{

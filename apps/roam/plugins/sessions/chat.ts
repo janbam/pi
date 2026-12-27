@@ -109,7 +109,6 @@ export async function writeChat(
 			conversation,
 			requestId,
 			admit: async (tx, _key, target) => {
-				if ((await tx.submissionByRequest(target.id, requestId)) !== undefined) return null;
 				await target.admit(tx, { type: "write", requestId, entry: { kind: ChatEntry.kind, data } });
 				markHasChat(open.durable, target.id);
 				const doc = await tx.doc(ChatDoc, target.id);

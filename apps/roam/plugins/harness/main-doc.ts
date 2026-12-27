@@ -1,18 +1,13 @@
 // Worker-owned main-line state (`MainDoc`): created on the first safe move, never on sessions that never move.
 
-import { defineDoc, type LiveRun, type SubmissionId, type TaskId } from "@earendil-works/pi-roam/v1/worker";
+import { defineDoc, type TaskId } from "@earendil-works/pi-roam/v1/worker";
 import type { ConversationKey } from "./contract.ts";
 import { harnessPlugin } from "./plugin.ts";
-
-/** Stable identity of a run left behind on an abandoned line (generation task IDs change across tool rounds). */
-export type LeftRunKey =
-	| { readonly kind: "submission"; readonly id: SubmissionId }
-	| { readonly kind: "task"; readonly id: TaskId };
 
 /** One self-terminated run on an abandoned line (`onRunning: "terminate"`) whose `afterTools` net or restart abort must end it. */
 export type LeftRun = {
 	readonly conversation: ConversationKey;
-	readonly run: LeftRunKey;
+	readonly task: TaskId;
 };
 
 /** Session-wide main-line state stored in Durable once a session has moved via `MainLine` (`main: null` until moved). */
@@ -31,17 +26,6 @@ export const MainDoc = defineDoc<MainState>({
 	initial: () => ({ main: null, past: [], follows: {}, leaving: [] }),
 	checkpointWhen: () => true,
 });
-
-/** Stable run identity for `MainDoc.leaving`. */
-export function runKeyOf(run: LiveRun): LeftRunKey {
-	const submission = run.inputs[0];
-	return submission !== undefined ? { kind: "submission", id: submission } : { kind: "task", id: run.taskId };
-}
-
-/** Whether `live` is the exact same run as `left` (never matches a later run started on the same conversation). */
-export function sameLeftRun(left: LeftRunKey, live: LiveRun): boolean {
-	return left.kind === "submission" ? live.inputs[0] === left.id : live.taskId === left.id;
-}
 
 /** Follows `doc.follows` from `from` (cycle-safe), returning `doc.main` only if the chain reaches current `main`. */
 export function followChain(

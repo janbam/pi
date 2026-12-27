@@ -102,70 +102,49 @@ export async function placeOnLine<T>(
 
 		const outcome = await runCommit<CommitOutcome<T>>(async (tx) => {
 			// Read `MainDoc` only once a move has staged it; a doc with `main: null` still means "never moved".
-			const rawMain = open.hasMainDoc() ? await tx.doc(MainDoc) : undefined;
-			const movedMain = rawMain?.main ?? undefined;
+			const doc = open.hasMainDoc() ? await tx.doc(MainDoc) : undefined;
 			const named = options.conversation;
-			// Check ownership when `MainDoc` moved away from a named line so subagent-owned (and missing) lines stay isolated.
-			const namedRecord =
-				named !== undefined && movedMain !== undefined && named !== movedMain
-					? await tx.conversation(conversationId(named))
-					: undefined;
-			const isolated =
-				named !== undefined &&
-				movedMain !== undefined &&
-				named !== movedMain &&
-				(namedRecord === undefined || namedRecord.owner !== undefined);
-
-			// Rule 1: deduplicate `requestId`. Owned/missing lines look up only on themselves; moved ownerless work
-			// searches named, main, and `past`; never-moved single-line sends skip extra lookup.
-			if (options.requestId !== undefined) {
-				const candidates = isolated
-					? [named]
-					: movedMain !== undefined
-						? new Set<ConversationKey>([...(named === undefined ? [] : [named]), movedMain, ...rawMain!.past])
-						: options.existing !== undefined || (named !== undefined && named !== key)
-							? new Set<ConversationKey>([...(named === undefined ? [] : [named]), key])
-							: undefined;
-				if (candidates !== undefined) {
-					for (const candidate of candidates) {
-						const found = await tx.submissionByRequest(conversationId(candidate), options.requestId);
-						if (found !== undefined) {
-							return {
-								commit: false,
-								result: { kind: "existing", submission: found.id, conversation: candidate },
-							};
-						}
-					}
+			const main = doc?.main ?? null;
+			const legacy = doc === undefined || main === null;
+			let dest: ConversationKey | undefined;
+			let lookIn: Iterable<ConversationKey> | undefined;
+			if (legacy) {
+				// Durable itself handles retries unless the caller needs to act on a repeat before admission.
+				const now = settings.value;
+				dest = named === undefined && now?.known === true ? now.main : key;
+				if (options.existing !== undefined) lookIn = [key];
+			} else if (named === undefined || named === main) {
+				dest = main;
+				lookIn = new Set([main, ...doc.past]);
+			} else {
+				const record = await tx.conversation(conversationId(named));
+				if (record === undefined || record.owner !== undefined) {
+					// Neither a missing line nor a subagent shares main's request ids.
+					dest = named;
+					lookIn = [named];
+				} else {
+					lookIn = new Set([named, main, ...doc.past]);
+					if (options.toMain === true) dest = main;
+					else if (doc.past.includes(named)) dest = followChain(doc, named);
 				}
 			}
 
-			// Rules 2, 3, 4: resolve the exact destination inside this commit.
-			let dest: ConversationKey;
-			if (isolated) {
-				dest = named;
-			} else if (movedMain !== undefined) {
-				if (named === undefined || named === movedMain || options.toMain === true) {
-					dest = movedMain;
-				} else {
-					const followed = rawMain!.past.includes(named) ? followChain(rawMain!, named) : undefined;
-					if (followed === undefined) {
-						throw forbidden(`harness: conversation ${named} is not the one this session shows`, {
-							message: messages.message("notShown"),
-						});
+			// A repeated request returns its original placement even if the line now refuses new work.
+			if (options.requestId !== undefined && lookIn !== undefined) {
+				for (const candidate of lookIn) {
+					const found = await tx.submissionByRequest(conversationId(candidate), options.requestId);
+					if (found !== undefined) {
+						return { commit: false, result: { kind: "existing", submission: found.id, conversation: candidate } };
 					}
-					dest = followed;
 				}
-			} else if (named === undefined) {
-				const now = settings.value;
-				if (now?.known === true && now.main !== key) {
-					return { commit: false, result: { kind: "retry", next: now.main } };
-				}
-				dest = key;
-			} else {
-				if (options.toMain !== true) {
-					await refuseUnshown(settings.value, tx, conversationId(named), options.requestId ?? "");
-				}
-				dest = named;
+			}
+			if (dest === undefined) {
+				throw forbidden(`harness: conversation ${named} is not the one this session shows`, {
+					message: messages.message("notShown"),
+				});
+			}
+			if (legacy && named !== undefined && options.toMain !== true) {
+				await refuseUnshown(settings.value, tx, conversationId(named), options.requestId ?? "");
 			}
 
 			if (dest !== key) return { commit: false, result: { kind: "retry", next: dest } };

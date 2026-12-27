@@ -51,22 +51,19 @@ import {
 import {
 	HarnessPlugins,
 	type LeftRun,
-	type LeftRunKey,
 	MainDoc,
 	type MainState,
 	type OpenHarness,
 	RESERVED_ENTRY_KINDS,
-	runKeyOf,
 	SessionHarness,
 	SessionSettings,
-	sameLeftRun,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { authorOf, said } from "./agent-conversation.ts";
 import { primeChat, takeChatDigestInTx, transferChatInTx } from "./chat.ts";
 import { AgentConversation, type SendPart } from "./contract.ts";
 import { sessionsPlugin } from "./plugin.ts";
-import { StopsDoc } from "./stop.ts";
+import { runKeyOf, StopsDoc } from "./stop.ts";
 
 /** Where a move takes the session's main conversation. */
 export type MoveTarget =
@@ -106,7 +103,14 @@ export type MoveMainRequest = {
 };
 
 /** Distinguishable refusal reasons returned by `MainMover.move`. */
-export type MoveRefusalReason = "working" | "main_changed" | "not_alone" | "not_running" | "invalid_target" | "ended";
+export type MoveRefusalReason =
+	| "working"
+	| "main_changed"
+	| "not_alone"
+	| "not_running"
+	| "target_running"
+	| "invalid_target"
+	| "ended";
 
 /** Outcome of `MainMover.move`. */
 export type MoveMainResult =
@@ -141,11 +145,7 @@ const MainMoveDoneDoc = defineDocFamily<
 });
 
 /** `afterTools` hook task that terminates a run left behind by a self-transition even if the tool threw. */
-const TerminateLeftRun = defineTask<
-	{ readonly conversation: ConversationKey; readonly run: LeftRunKey },
-	{ readonly phase: "end" },
-	{ readonly terminate: true }
->({
+const TerminateLeftRun = defineTask<LeftRun, { readonly phase: "end" }, { readonly terminate: true }>({
 	name: sessionsPlugin.id("terminate-left-run"),
 	version: 1,
 	initial: () => ({ phase: "end" }),
@@ -153,7 +153,7 @@ const TerminateLeftRun = defineTask<
 		end: (task, runtime, ctx) =>
 			runtime.commit(async (tx) => {
 				const doc = await tx.doc(MainDoc);
-				const at = doc.leaving.findIndex((e) => sameEntry(e, task.input));
+				const at = doc.leaving.findIndex((e) => e.task === task.input.task);
 				if (at >= 0) doc.leaving.splice(at, 1);
 				return { status: "terminal", outcome: { status: "completed", result: { terminate: true } } };
 			}, ctx),
@@ -193,13 +193,11 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 							if (open === undefined || !open.hasMainDoc()) return undefined;
 							const main = await api.snapshot(MainDoc, ctx);
 							if (main === undefined || main.main === null || main.leaving.length === 0) return undefined;
-							const liveDoc = await api.snapshot(LiveDoc, api.conversationId, ctx);
-							if (liveDoc?.run === undefined) return undefined;
+							// This same generation task runs afterTools before another tool round can begin.
+							const task = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.taskId;
 							const key = conversationKey(api.conversationId);
-							const match = main.leaving.find((e) => e.conversation === key && sameLeftRun(e.run, liveDoc.run!));
-							return match === undefined
-								? undefined
-								: { tasks: [hookTask(TerminateLeftRun, { conversation: match.conversation, run: match.run })] };
+							const match = main.leaving.find((e) => e.conversation === key && e.task === task);
+							return match === undefined ? undefined : { tasks: [hookTask(TerminateLeftRun, match)] };
 						},
 					}),
 				],
@@ -271,7 +269,7 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 					if (request.to.kind === "existing") {
 						toKey = request.to.conversation;
 					} else {
-						const created = await createTarget(open, from, request.to, workCtx);
+						const created = await createTarget(open, request.to, workCtx);
 						if (created === undefined) return { kind: "refused", reason: "invalid_target", main: from };
 						toKey = created;
 					}
@@ -298,21 +296,14 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 	});
 }
 
-/** Creates a `fresh` or `fork` destination line copying `from`'s agent (`undefined`: invalid fork source or entry). */
+/** Creates a `fresh` or `fork` destination line; the move commit configures it (`undefined`: invalid fork source or entry). */
 async function createTarget(
 	open: OpenHarness,
-	from: ConversationKey,
 	to: Exclude<MoveTarget, { readonly kind: "existing" }>,
 	ctx: Context,
 ): Promise<ConversationKey | undefined> {
-	const snap = await open.durable.snapshot(AgentDoc, conversationId(from), ctx);
-	const agent = {
-		model: snap?.model ?? null,
-		thinkingLevel: snap?.thinkingLevel ?? null,
-		compaction: snap?.compaction ?? null,
-	};
 	if (to.kind === "fresh") {
-		const created = await open.durable.createConversation({ ownership: { kind: "ownerless" }, agent }, ctx);
+		const created = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, ctx);
 		return conversationKey(created.id);
 	}
 	const sourceId = conversationId(to.conversation);
@@ -322,7 +313,7 @@ async function createTarget(
 	if (source === undefined || sourceRec?.owner !== undefined) return undefined;
 	const found = (await source.entries({ minEntryId: to.at, maxEntryId: to.at }, 1, undefined, ctx)).items[0];
 	if (found === undefined) return undefined;
-	const forked = await source.fork(to.at, { ownership: { kind: "ownerless" }, agent }, ctx);
+	const forked = await source.fork(to.at, { ownership: { kind: "ownerless" } }, ctx);
 	return conversationKey(forked.id);
 }
 
@@ -366,6 +357,9 @@ async function commitMove(
 		const fromLive = await tx.doc(LiveDoc, fromId);
 		const runProblem = checkRunningLive(fromLive, request.onRunning);
 		if (runProblem !== undefined) return { kind: "refused", reason: runProblem, main: from };
+		// A run still stopping won't start another boundary for the inputs we would move onto it.
+		if ((await tx.doc(LiveDoc, toId)).run !== undefined)
+			return { kind: "refused", reason: "target_running", main: from };
 		const stopTaskId =
 			fromLive.run !== undefined && request.onRunning.kind === "stop" ? fromLive.run.taskId : undefined;
 		if (stopTaskId !== undefined) await tx.task(stopTaskId);
@@ -402,10 +396,6 @@ async function commitMove(
 			stops.count++;
 			stops.run = runKey;
 		}
-		const leftRun: LeftRun | undefined =
-			fromLive.run !== undefined && request.onRunning.kind === "terminate"
-				? { conversation: from, run: runKeyOf(fromLive.run) }
-				: undefined;
 
 		// Mark `MainDoc` present synchronously before staging it so concurrent commits gate on it under group commit.
 		open.markMainDoc();
@@ -416,7 +406,7 @@ async function commitMove(
 		delete doc.follows[to];
 		if (request.follow === true) doc.follows[from] = to;
 		else delete doc.follows[from];
-		if (leftRun !== undefined && !doc.leaving.some((e) => sameEntry(e, leftRun))) doc.leaving.push(leftRun);
+		if (request.onRunning.kind === "terminate") doc.leaving.push({ conversation: from, task: fromLive.run!.taskId });
 
 		await tx.doc(MainMoveDoneDoc, request.requestId, { from, to });
 		return { kind: "moved", conversation: to, from, replayed: false };
@@ -477,11 +467,7 @@ async function pruneStaleLeaving(tx: Tx, doc: MainState): Promise<void> {
 	const kept: LeftRun[] = [];
 	for (const each of doc.leaving) {
 		const live = await tx.doc(LiveDoc, conversationId(each.conversation));
-		if (live.run !== undefined && sameLeftRun(each.run, live.run)) kept.push(each);
+		if (live.run?.taskId === each.task) kept.push(each);
 	}
 	if (kept.length !== doc.leaving.length) doc.leaving.splice(0, doc.leaving.length, ...kept);
-}
-
-function sameEntry(a: LeftRun, b: LeftRun): boolean {
-	return a.conversation === b.conversation && a.run.kind === b.run.kind && a.run.id === b.run.id;
 }

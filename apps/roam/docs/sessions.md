@@ -33,7 +33,7 @@ Call `move({ requestId, from, to, onRunning, input, follow }, ctx)` from trusted
 
 Success is `{ kind: "moved", from, conversation, replayed }`. Use a unique `requestId` per operation in the session, scoped to the plugin and caller. Retry a lost reply with the same id, even after restart. A completed move returns its original result with `replayed: true`, without moving back, forking or sending again. Only the id is compared. Refusals aren't recorded.
 
-`{ kind: "refused", main, reason }` distinguishes `main_changed` (stale `from` or main changed during preparation), `working` (`refuse` found a run), `not_running` (`terminate` found none), `not_alone` (not the sole live tool with that task id), `invalid_target` (missing or owned conversation, missing fork entry, or input on a no-op), and `ended` (harness closing or session work ended). Permission, input and cancellation errors can reject the call instead.
+`{ kind: "refused", main, reason }` distinguishes `main_changed` (stale `from` or main changed during preparation), `working` (`refuse` found a run on the current line), `target_running` (the destination still has a run; retry once it ends), `not_running` (`terminate` found none), `not_alone` (not the sole live tool with that task id), `invalid_target` (missing or owned conversation, missing fork entry, or input on a no-op), and `ended` (harness closing or session work ended). Permission, input and cancellation errors can reject the call instead.
 
 ### The session workspace
 

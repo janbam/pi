@@ -67,15 +67,7 @@ export {
 	type SessionObjects,
 } from "./harness-part.ts";
 export { mainOnlyTool } from "./installed-tool.ts";
-export {
-	followChain,
-	type LeftRun,
-	type LeftRunKey,
-	MainDoc,
-	type MainState,
-	runKeyOf,
-	sameLeftRun,
-} from "./main-doc.ts";
+export { type LeftRun, MainDoc, type MainState } from "./main-doc.ts";
 // A tool switches kind's tools: the plugin's tools through its things, and the kind's own make, config and switch.
 export { managedHeld, managedPart, managedTools } from "./managed-tools.ts";
 export type { PlaceOptions } from "./place.ts";
@@ -319,8 +311,8 @@ export type OpenHarness = {
 	 * `undefined`), placed as an input entry with the sender block first and the expansions last (`inputDraft`); with
 	 * `entry`, placed as that kind with its data beside the author instead (another plugin's kind, drawn by its
 	 * `entryRenderer`: a page's send), the model's message the same, and no mentions (the types take one or the other).
-	 * `chat`, the chat digest people's talk since the agent last heard makes (or a `{ prepare, take }` hook reading and
-	 * marking it atomically inside the admitting commit), is placed right after the sender block (not with `entry`).
+	 * `chat` takes the digest of unheard talk inside the admitting commit, only for a new input. The digest goes
+	 * right after the sender block (not with `entry`).
 	 * While the conversation works, `whenBusy` says how the input reaches it (Durable's: `steer`, at its next step;
 	 * `followUp`, the default, once the run ended). One readiness per send; the end of the session's work is checked
 	 * again at the write.
@@ -339,8 +331,7 @@ export type OpenHarness = {
 						context: Context,
 						conversation: ConversationKey,
 					) => Promise<ExpandedInput>;
-					readonly chat?: ChatDigest;
-					readonly takeChat?: {
+					readonly chat?: {
 						readonly prepare?: (conversation: ConversationKey, context: Context) => Promise<void>;
 						readonly take: (tx: Tx, conversation: ConversationKey) => Promise<ChatDigest | undefined>;
 					};
@@ -350,7 +341,6 @@ export type OpenHarness = {
 					readonly entry: DrawnEntry;
 					readonly mentions?: undefined;
 					readonly chat?: undefined;
-					readonly takeChat?: undefined;
 			  }
 		),
 		context: Context,

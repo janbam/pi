@@ -61,7 +61,7 @@ import {
 } from "./contract.worker.ts";
 import { effectsOf } from "./effects.ts";
 import { follow } from "./follow.ts";
-import { MainDoc, type MainState, sameLeftRun } from "./main-doc.ts";
+import { MainDoc, type MainState } from "./main-doc.ts";
 import { messages } from "./messages.ts";
 import { AppliedHolding, LOADING_MS } from "./pair.ts";
 import { mainNow as mainKeyNow, placeOnLine } from "./place.ts";
@@ -364,7 +364,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		main: (context) => placeHost.main(context),
 		place: (options, context) => placeOnLine(placeHost, settings, refuseEnded, options, context),
 		fitMentions,
-		submit: async (conversation, { text, requestId, author, whenBusy, mentions, entry, chat, takeChat }, context) => {
+		submit: async (conversation, { text, requestId, author, whenBusy, mentions, entry, chat }, context) => {
 			if (entry !== undefined && RESERVED_ENTRY_KINDS.has(entry.kind))
 				throw invalid("args", `harness: ${entry.kind} is an entry kind the transcript draws itself`);
 			// The send's one deadline: readiness and the mentions' expansion share the ready bound.
@@ -383,10 +383,12 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 							mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, ctx, key);
 						expandedText = expanded.text;
 						placed = await fitMentions(key, expanded.mentions, ctx);
-						await takeChat?.prepare?.(key, ctx);
+						await chat?.prepare?.(key, ctx);
 					},
+					// Even before the first move, recognize retries before taking unheard chat.
+					existing: chat === undefined ? undefined : (id) => id,
 					admit: async (tx, key, target) => {
-						const resolvedChat = takeChat === undefined ? chat : await takeChat.take(tx, key);
+						const resolvedChat = await chat?.take(tx, key);
 						const draft = inputDraft(author, expandedText, placed, entry, resolvedChat);
 						return target.admit(tx, { ...draft, requestId, whenBusy });
 					},
@@ -570,7 +572,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 				const toAbort: TaskId[] = [];
 				for (const left of doc.leaving) {
 					const live = await tx.doc(LiveDoc, conversationId(left.conversation));
-					if (live.run !== undefined && sameLeftRun(left.run, live.run)) {
+					if (live.run?.taskId === left.task) {
 						await tx.task(live.run.taskId);
 						toAbort.push(live.run.taskId);
 					}

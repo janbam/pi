@@ -1,5 +1,5 @@
-// Stores a request entry or a settlement in the request's original Durable conversation, and an elevation's end in the
-// conversation the server chose for it (the session's main, which `main` answers).
+// Cards stay on the original line. Once MainLine moves, settlements, notices and elevation ends follow main;
+// subagent deliveries always stay on their own line.
 
 import {
 	allow,

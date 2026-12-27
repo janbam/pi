@@ -3,16 +3,15 @@
 // (`harnessWorld` with `sessionsWorker`, Durable SQLite, and a gated faux model provider).
 //
 // Proves all six guarantees from WORK.md and every sequence from 1-redesign.md and 1-code-review-2.json:
-// 1. One main line at any time; worker, server and SessionSummary agree; model, location and compaction follow
-//    immediately (also for existing target lines before the server hears) without overwriting fresh choices made for
-//    the new line; plain AgentKind.setMain is refused once the worker owns main.
-// 2. No run goes on where nobody sees it (refuse while working; stop aborts only the recorded run left behind, never a
-//    later question-answer run; stale sends and chat to abandoned lines—including empty ones—are refused).
+// 1. Worker, server and SessionSummary agree on main. The old line's choices replace the target's whole;
+//    plain AgentKind.setMain is refused once the worker owns main.
+// 2. A stop marks the old run aborted at commit. A line still stopping can't become main again, and stale
+//    sends and chat to abandoned lines (including empty ones) are refused.
 // 3. Inputs and unheard chat arriving before/during a move (person with author + mentions + images, server control,
 //    queued inbox items including `onAbort: "keep"`) land exact-once on the line shown afterwards.
 // 4. Crash before/after the one commit, server away during a move, and repeating a requestId recover cleanly without
 //    duplicating forks or inputs.
-// 5. Concurrent moves serialize; queue slot ownership stays with the commit+stop work even if the caller cancels after
+// 5. Concurrent moves serialize; the slot stays with the commit even if the caller cancels after
 //    the commit begins, while cancellation before the commit leaves without a trace.
 // 6. Calling from inside a lone running tool (`onRunning: "terminate"`) returns without waiting for its own run, moves
 //    queued inputs, and guarantees the old run ends even if the tool throws (`afterTools` net).
@@ -69,6 +68,7 @@ import {
 import {
 	defineTool,
 	HarnessPlugins,
+	HarnessSettings,
 	MainDoc,
 	SessionSettings,
 	thingHarness,
@@ -190,6 +190,7 @@ type ToolAction = (args: {
 	readonly ctx: Ctx<PiRoamPrincipal>;
 }) => Promise<{ readonly output: string; readonly terminate?: boolean; readonly throwAfter?: Error }>;
 
+let steeringMode: "one-at-a-time" | undefined;
 let toolAction: ToolAction | undefined;
 let toolEntered: PromiseWithResolvers<void> | undefined;
 let toolGate: PromiseWithResolvers<void> | undefined;
@@ -263,6 +264,7 @@ const interceptableSessionsServer = defineFacet((host, self) => {
 /** Test worker facet supplying the gated faux model provider, a mention expander, and a controllable tool. */
 function testWorkerFacet(provider: ProviderId) {
 	return defineFacet((host, self) => {
+		if (steeringMode !== undefined) self.contribute(HarnessSettings, { steeringMode });
 		thingHarness(self, FauxModelProvider);
 		thingHarness(self, ModelProvider, (things) => ({
 			providers: things.length > 0 ? [faux.provider] : [],
@@ -346,6 +348,7 @@ beforeEach(() => {
 			},
 		],
 	});
+	steeringMode = undefined;
 	toolAction = undefined;
 	toolEntered = undefined;
 	toolGate = undefined;
@@ -938,10 +941,57 @@ describe("guarantee 2: no run goes on where nobody sees it", () => {
 		assert.equal(m2.kind, "moved", JSON.stringify(m2));
 		assert.equal(await workerMain(worker), m2.conversation);
 
+		// Moving back before the abort ends would strand both the first input and C's queue on ROOT.
+		const busy = makeGate();
+		const onC = Promise.withResolvers<void>();
+		faux.setResponses([
+			async (_c, o) => {
+				onC.resolve();
+				await waitGate(busy, o?.signal);
+				return fauxAssistantMessage("C stopped");
+			},
+			async () => {
+				rootModelCallsAfterMove++;
+				return fauxAssistantMessage("UNEXPECTED ROOT");
+			},
+		]);
+		await sendPerson(worker, session, alice, ["busy on C"], "h1-busy", m2.conversation);
+		await onC.promise;
+		await open.submit(
+			m2.conversation,
+			{ text: "queued on C", requestId: "h1-queued", author: WEBHOOK_AUTHOR },
+			context,
+		);
+		const back: MoveMainRequest = {
+			requestId: "h1-back",
+			from: m2.conversation,
+			to: { kind: "existing", conversation: ROOT_CONVERSATION },
+			input: { kind: "input", text: "return to root", author: WEBHOOK_AUTHOR },
+			onRunning: { kind: "stop" },
+		};
+		assert.deepEqual(await moveAs(worker, back), {
+			kind: "refused",
+			main: m2.conversation,
+			reason: "target_running",
+		});
+		assert.equal(await workerMain(worker), m2.conversation);
+		await open.durable.commit(async (tx) => {
+			assert.equal((await tx.submissionByRequest(conversationId(m2.conversation), "h1-queued"))?.status, "queued");
+			assert.equal(await tx.submissionByRequest(ROOT_CONVERSATION_ID, "move:h1-back"), undefined);
+		}, context);
+
 		// Once the stuck tool finally settles, the abort-marked left run ends with zero further model calls.
 		stuckTool.resolve();
 		await waitIdle(worker, ROOT_CONVERSATION);
 		assert.equal(rootModelCallsAfterMove, 0);
+
+		faux.setResponses([fauxAssistantMessage("ROOT answered")]);
+		assert.equal((await moveAs(worker, back)).kind, "moved");
+		await waitIdle(worker, ROOT_CONVERSATION);
+		const returned = userInputs(await allEntries(worker, ROOT_CONVERSATION)).slice(1);
+		assert.equal(returned.length, 2);
+		assert.ok(entryText(returned[0]!).includes("return to root"));
+		assert.ok(entryText(returned[1]!).includes("queued on C"));
 	});
 });
 
@@ -1040,6 +1090,21 @@ describe("guarantee 3: exact-once delivery of inputs & chat across a move", () =
 			!entryText(lastUser).includes("unheard chat before move"),
 			"chat already heard must not repeat on return",
 		);
+	});
+
+	it("a repeated send before the first move leaves new chat for the next input", async () => {
+		const { session, worker } = await startSession("H5-chat-retry");
+		const alice = await s.n.person("Alice");
+		faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+		await sendPerson(worker, session, alice, ["first"], "h5-first");
+		await waitIdle(worker, ROOT_CONVERSATION);
+		await sendPerson(worker, session, alice, ["still unheard"], "h5-chat", ROOT_CONVERSATION, "followUp", "people");
+		await sendPerson(worker, session, alice, ["first"], "h5-first");
+		await sendPerson(worker, session, alice, ["next"], "h5-next");
+		await waitIdle(worker, ROOT_CONVERSATION);
+		const inputs = userInputs(await allEntries(worker, ROOT_CONVERSATION));
+		assert.equal(inputs.length, 2);
+		assert.ok(entryText(inputs[1]!).includes("still unheard"), "retry must not consume unheard chat");
 	});
 
 	it("AgentConversation.submit reads/marks chatDigest and expands mentions on the redirected destination line", async () => {
@@ -1546,8 +1611,10 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 			place: "Pi",
 			why: "taken-back" as const,
 		};
-		const d3 = await placeRequestDelivery(open, elevNew, () => false, context);
-		assert.equal(d3.kind, "delivered");
+		await assert.doesNotReject(async () => {
+			const d3 = await placeRequestDelivery(open, elevNew, () => false, context);
+			assert.equal(d3.kind, "delivered");
+		}, "new elevation follows main even without a follow link");
 		await waitIdle(worker, lineC);
 		assert.ok((await allEntries(worker, lineC)).some((e) => entryText(e).includes("new elevation on C")));
 
@@ -1699,7 +1766,7 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		await refused(sendPerson(worker, session, alice, ["stale A again"], "fc-send-5", ROOT_CONVERSATION), "forbidden");
 	});
 
-	it("reloading harness or sessions after a move preserves MainDoc main and ends any remaining leaving run", async () => {
+	it("reloading harness or sessions after a move preserves the main conversation in MainDoc", async () => {
 		const { session, agent, worker } = await startSession("R2-reloads");
 		const alice = await s.n.person("Alice");
 		faux.setResponses([fauxAssistantMessage("after reload")]);
@@ -2162,6 +2229,8 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 
 		await sendPerson(s2.worker, s2.session, alice, ["start self-move tool"], "f1-ct-1");
 		const termNext = await termMoved.promise;
+		const beforeCrash = await s2.worker.harness(context);
+		const generation = (await beforeCrash.durable.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))!.run!.taskId;
 
 		// Stop the worker while the tool is STILL paused (never having returned!), then reopen on the same store!
 		termCrashed = true;
@@ -2177,6 +2246,11 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 			(await termOpen.durable.snapshot(MainDoc, context))?.leaving.length,
 			0,
 			"leaving must be reconciled before Durable resumes",
+		);
+		assert.equal(
+			(await termOpen.durable.getTask(generation, context))?.abortRequested,
+			true,
+			"restart must abort-mark the self-moving generation",
 		);
 		await termOpen.ready(context);
 		await waitIdle(termRestarted, ROOT_CONVERSATION);
@@ -2362,7 +2436,7 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		);
 		assert.equal(mainNotice.kind, "delivered");
 		assert.equal(subNotice.kind, "delivered");
-		assert.deepEqual(subNotice.ancestors, [lineB]);
+		assert.deepEqual(subNotice.ancestors, [lineB], "a subagent notice must not reuse main’s receipt");
 		await waitIdle(worker, lineB);
 		await waitIdle(worker, subKey);
 		assert.equal((await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.request-status").length, 1);
@@ -2409,43 +2483,31 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 	});
 
 	it("G2: waitForPlacement re-acquires the new conversation handle when a move happens between taking the handle and committing", async () => {
+		// Only the first steer starts B's run; the moved elevation stays queued when that run fails.
+		steeringMode = "one-at-a-time";
 		const { session, worker } = await startSession("G2-waiter-handle-rehome");
 		const alice = await s.n.person("Alice");
 
-		const bFailEntered = Promise.withResolvers<void>();
-		const bFailGate = makeGate();
 		const aBusyEntered = Promise.withResolvers<void>();
 		const aBusyGate = makeGate();
 		faux.setResponses([
-			// 1. B's active run: waits until A -> B moves the elevation onto busy B, then fails with `model_error`.
-			async (_c, o) => {
-				bFailEntered.resolve();
-				await waitGate(bFailGate, o?.signal);
-				return fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" });
-			},
-			// 2. A's busy run (held while we queue the elevation, then stopped by A -> B).
 			async (_c, o) => {
 				aBusyEntered.resolve();
 				await waitGate(aBusyGate, o?.signal);
 				return fauxAssistantMessage("A stopped");
 			},
-			// 3. B's continuation run after G2 re-acquires handle B and admits `continue` on B.
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" }),
+			// B's continuation run after G2 re-acquires handle B and admits `continue` on B.
 			fauxAssistantMessage("B recovered moved elevation"),
 		]);
 
 		const open = await worker.harness(context);
-		// Create ownerless lineB and keep it busy with a run that will fail with `model_error`.
-		const lineBConv = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
-		const lineB = conversationKey(lineBConv.id);
-		await lineBConv.submit({ type: "input", content: "fail on B", requestId: "g2-b-fail" }, context);
-		await bFailEntered.promise;
-
 		// Start a busy run on A.
 		await sendPerson(worker, session, alice, ["busy on A"], "g2-a-busy", ROOT_CONVERSATION);
 		await aBusyEntered.promise;
 
 		// Intercept `waitForPlacement` right after `open.place` returns: after it takes handle A, pause right before
-		// its `durable.commit`, move A -> busy B, fail B so the elevation stays queued on idle failed B, then release.
+		// its `durable.commit`, move A -> B, fail B so the elevation stays queued on idle failed B, then release.
 		const realPlace = open.place.bind(open);
 		const realConversation = open.durable.conversation.bind(open.durable);
 		const realCommit = open.durable.commit.bind(open.durable);
@@ -2506,21 +2568,21 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		);
 		await waiterPaused.promise;
 
-		// While `waitForPlacement` holds handle A before committing: move A -> busy B, stop A, and fail B's run.
+		// While the waiter holds A's handle, move to B and let its first input fail.
 		const m3 = await moveAs(worker, {
 			requestId: "g2-m3",
-			to: { kind: "existing", conversation: lineB },
+			to: { kind: "fresh" },
+			input: { kind: "input", text: "fail on B", author: WEBHOOK_AUTHOR },
 			onRunning: { kind: "stop" },
 		});
 		assert.equal(m3.kind, "moved", JSON.stringify(m3));
+		const lineB = m3.conversation;
+		const id = conversationId(lineB);
 		await waitIdle(worker, ROOT_CONVERSATION);
-		bFailGate.resolve();
 		await waitIdle(worker, lineB);
-
-		// Confirm the elevation is still queued on idle, model-failed B before releasing the paused waiter.
-		const queuedOnB = await realCommit((tx) => tx.submissionByRequest(lineBConv.id, "elev-g2-1"), context);
+		const queuedOnB = await realCommit((tx) => tx.submissionByRequest(id, "elev-g2-1"), context);
 		assert.equal(queuedOnB?.status, "queued");
-		assert.equal((await open.durable.snapshot(LiveDoc, lineBConv.id, context))?.runFailure?.reason, "model_error");
+		assert.equal((await open.durable.snapshot(LiveDoc, id, context))?.runFailure?.reason, "model_error");
 
 		// Release `waitForPlacement`: it must NOT admit `continue` through handle A; it must re-acquire B and deliver on B.
 		releaseWaiter.resolve();

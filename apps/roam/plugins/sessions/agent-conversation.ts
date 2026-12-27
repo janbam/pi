@@ -149,7 +149,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 							requestId: request,
 							author,
 							whenBusy,
-							takeChat: {
+							chat: {
 								prepare: (key, context) => primeChat(harness, conversationId(key), context),
 								take: (tx, key) => takeChatDigestInTx(tx, harness, conversationId(key)),
 							},

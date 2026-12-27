@@ -190,7 +190,7 @@ export class Reporter {
 		if (harness === undefined) return;
 		this.#watch(harness, harness.deadline, "the deadline");
 		this.#watch(harness, harness.active, "whether a task can run");
-		if (harness.localMain !== undefined) this.#watch(harness, harness.localMain, "the main conversation");
+		this.#watch(harness, harness.localMain, "the main conversation");
 		this.sync();
 	}
 
@@ -432,7 +432,7 @@ export class Reporter {
 	#now(harness: OpenHarness): Applied | undefined {
 		const settings = this.#settings.value;
 		if (settings === undefined || settings === null || !settings.known) return undefined;
-		const main = harness.localMain?.value;
+		const main = harness.localMain.value;
 		// Wait until `SessionSettings` catches up to `localMain` so a report never pairs one line's `main` with
 		// another line's observed run and conversation rows.
 		if (main !== undefined && main !== settings.main) return undefined;

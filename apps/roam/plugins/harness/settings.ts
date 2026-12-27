@@ -50,7 +50,7 @@ import { Completion } from "./waits.ts";
 export type SettingsSources = {
 	readonly settings: () => KnownSettings | undefined | null;
 	/** Synchronous worker-owned `MainDoc.main` when present, ahead of `SessionSettings` propagation. */
-	readonly localMain?: () => ConversationKey | undefined;
+	readonly localMain: () => ConversationKey | undefined;
 	readonly models: () => Models;
 	readonly installed: () => RegistrySnapshot;
 	readonly codemode: () => Extension;
@@ -246,7 +246,7 @@ export class ConversationSettings {
 	 */
 	location = async (conversation: ConversationId, context: Context): Promise<Location | undefined> => {
 		const settings = this.#sources.settings();
-		const localMain = this.#sources.localMain?.();
+		const localMain = this.#sources.localMain();
 		const key = conversationKey(conversation);
 		// While `MainDoc` is ahead of `SessionSettings`, the new main inherits the left main's location immediately
 		// (never any stale location still stored on the existing target row).
