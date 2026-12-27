@@ -2694,4 +2694,74 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		});
 		assert.equal(await workerMain(worker), lineB, "replayed same-line no-op must not move back from lineB");
 	});
+
+	it("G5: reloading only the sessions plugin while a self-moving tool is still running leaves the old line with zero further model requests", async () => {
+		const { session, worker } = await startSession("G5-sessions-reload-self-move");
+		const alice = await s.n.person("Alice");
+		const oldMover = await moverOf(worker);
+
+		const movedTo = Promise.withResolvers<ConversationKey>();
+		const holdToolAfterMove = makeGate();
+		let rootModelCallsAfterMove = 0;
+		let movedCommitted = false;
+
+		toolAction = async ({ api, move, ctx }) => {
+			const res = await move.move(
+				{
+					requestId: "g5-self-reload",
+					from: conversationKey(api.conversationId),
+					to: { kind: "fresh" },
+					input: { kind: "input", text: "after self-move reload", author: TREE_AUTHOR },
+					onRunning: { kind: "terminate", taskId: api.taskId },
+				},
+				ctx,
+			);
+			assert.equal(res.kind, "moved", JSON.stringify(res));
+			movedCommitted = true;
+			movedTo.resolve(res.conversation);
+			// Stay inside the tool while sessions reloads, then return normally (no `terminate: true`) so `afterTools` must stop ROOT.
+			await holdToolAfterMove.promise;
+			return { output: "tool returned after reload" };
+		};
+
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("test_move", {})], { stopReason: "toolUse" }),
+			async (ctx) => {
+				const text = JSON.stringify(ctx.messages);
+				if (text.includes("after self-move reload")) return fauxAssistantMessage("new line answered");
+				if (movedCommitted) rootModelCallsAfterMove++;
+				return fauxAssistantMessage("UNEXPECTED OLD LINE MODEL CALL");
+			},
+			async (ctx) => {
+				const text = JSON.stringify(ctx.messages);
+				if (text.includes("after self-move reload")) return fauxAssistantMessage("new line answered");
+				if (movedCommitted) rootModelCallsAfterMove++;
+				return fauxAssistantMessage("UNEXPECTED OLD LINE MODEL CALL");
+			},
+		]);
+
+		await sendPerson(worker, session, alice, ["trigger self-move"], "g5-sr-1");
+		const lineB = await movedTo.promise;
+
+		// Reload ONLY the sessions plugin while the self-moving tool is still running.
+		await worker.reload(SESSIONS, context);
+		const reg = await worker.host.registry(MainLine, context, { readyTimeout: 500 });
+		const newMover = await until(
+			reg,
+			(each) => each !== undefined && each !== oldMover,
+			within("replacement MainLine", context),
+		);
+		assert.notEqual(newMover, oldMover);
+
+		// Release the tool so it returns after the sessions-only reload.
+		holdToolAfterMove.resolve();
+		await waitIdle(worker, ROOT_CONVERSATION);
+		await waitIdle(worker, lineB);
+
+		assert.equal(rootModelCallsAfterMove, 0, "old line must make zero further model requests after sessions reload");
+		assert.equal(await workerMain(worker), lineB);
+		const open = await worker.harness(context);
+		assert.equal((await open.durable.snapshot(MainDoc, context))?.leaving.length, 0);
+		assert.ok((await allEntries(worker, lineB)).some((e) => entryText(e).includes("new line answered")));
+	});
 });
