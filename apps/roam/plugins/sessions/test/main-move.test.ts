@@ -33,6 +33,7 @@ import {
 	invalid,
 	obj,
 	type PiRoamPrincipal,
+	type RequestId,
 	type SessionId,
 	until,
 	withAbortSignal,
@@ -2159,5 +2160,196 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 
 		assert.equal(termToolStartsAfterCrash, 0, "left line must not re-run the tool after terminate-move crash");
 		assert.equal(termModelCallsAfterCrash, 0, "left line must make zero model requests after terminate-move crash");
+	});
+
+	it("F5: a top-level status notice moved while queued deduplicates on retry, new top-level notices follow main, and question answers stay on the asking line", async () => {
+		const { session, worker } = await startSession("F5-notice-moved");
+		const alice = await s.n.person("Alice");
+		const rootEntered = Promise.withResolvers<void>();
+		const rootGate = makeGate();
+		faux.setResponses([
+			async (_c, o) => {
+				rootEntered.resolve();
+				await waitGate(rootGate, o?.signal);
+				return fauxAssistantMessage("root stopped");
+			},
+			fauxAssistantMessage("lineB handled moved notice"),
+			fauxAssistantMessage("lineB handled new notice"),
+			fauxAssistantMessage("root handled question answer"),
+		]);
+
+		await sendPerson(worker, session, alice, ["busy root"], "f5-busy");
+		await rootEntered.promise;
+		const open = await worker.harness(context);
+
+		// Queue a top-level status notice on busy ROOT, then move ROOT -> lineB so it re-homes while queued.
+		const notice1 = {
+			kind: "notice" as const,
+			request: "req-f5-1" as RequestId,
+			conversation: ROOT_CONVERSATION,
+			status: "resolved" as const,
+		};
+		const deliver1 = placeRequestDelivery(open, notice1, () => false, context);
+		await eventually(
+			async () =>
+				(await open.durable.commit(
+					(tx) => tx.submissionByRequest(ROOT_CONVERSATION_ID, "notice:req-f5-1"),
+					context,
+				)) !== undefined,
+		);
+
+		const moved = await moveAs(worker, { requestId: "f5-m1", to: { kind: "fresh" }, onRunning: { kind: "stop" } });
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		const lineB = moved.conversation;
+
+		const r1 = await deliver1;
+		assert.equal(r1.kind, "delivered");
+		await waitIdle(worker, lineB);
+		await waitIdle(worker, ROOT_CONVERSATION);
+
+		// Retrying the SAME notice naming original ROOT must return the exact same delivery without creating a hidden run on ROOT.
+		const r2 = await placeRequestDelivery(open, notice1, () => false, context);
+		assert.deepEqual(r2, r1);
+		assert.equal(
+			(await allEntries(worker, ROOT_CONVERSATION)).filter((e) => e.kind === "pi.things.request-status").length,
+			0,
+			"moved notice must not duplicate on ROOT",
+		);
+		assert.equal(
+			(await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.request-status").length,
+			1,
+			"moved notice placed exactly once on lineB",
+		);
+
+		// A fresh top-level notice naming stale ROOT goes to current main lineB.
+		const notice2 = {
+			kind: "notice" as const,
+			request: "req-f5-2" as RequestId,
+			conversation: ROOT_CONVERSATION,
+			status: "declined" as const,
+		};
+		const r3 = await placeRequestDelivery(open, notice2, () => false, context);
+		assert.equal(r3.kind, "delivered");
+		await waitIdle(worker, lineB);
+		assert.equal(
+			(await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.request-status").length,
+			2,
+			"new top-level notice follows main",
+		);
+
+		// A question answer (`settled`) naming ROOT belongs to the line that asked (ROOT), not lineB.
+		const settled = {
+			kind: "settled" as const,
+			request: "req-f5-q" as RequestId,
+			conversation: ROOT_CONVERSATION,
+			toolCall: "tc-f5",
+			status: "resolved" as const,
+			answer: { text: "answer for root" },
+		};
+		const r4 = await placeRequestDelivery(open, settled, () => false, context);
+		assert.equal(r4.kind, "delivered");
+		await waitIdle(worker, ROOT_CONVERSATION);
+		assert.equal(
+			(await allEntries(worker, ROOT_CONVERSATION)).filter((e) => e.kind === "pi.things.reply").length,
+			1,
+			"question answer belongs to the asking line",
+		);
+		assert.equal((await allEntries(worker, lineB)).filter((e) => e.kind === "pi.things.reply").length, 0);
+	});
+
+	it("F5: an elevation moved while queued onto a busy line whose run fails still wakes and continues on the new line", async () => {
+		const { session, worker } = await startSession("F5-elev-moved-fail");
+		const alice = await s.n.person("Alice");
+
+		// First move ROOT -> lineB so we can start a failing QA run on ROOT while lineB is main.
+		const m1 = await moveAs(worker, { requestId: "f5f-m1", to: { kind: "fresh" }, onRunning: { kind: "refuse" } });
+		assert.equal(m1.kind, "moved", JSON.stringify(m1));
+		const lineB = m1.conversation;
+
+		const rootFailEntered = Promise.withResolvers<void>();
+		const rootFailRelease = makeGate();
+		const lineBEntered = Promise.withResolvers<void>();
+		const lineBGate = makeGate();
+
+		faux.setResponses([
+			// 1. ROOT's QA run: waits until we release it AFTER moving back to ROOT, then FAILS with error.
+			async (_c, o) => {
+				rootFailEntered.resolve();
+				await waitGate(rootFailRelease, o?.signal);
+				return fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 invalid api key" });
+			},
+			// 2. lineB's busy run: stopped by move lineB -> ROOT.
+			async (_c, o) => {
+				lineBEntered.resolve();
+				await waitGate(lineBGate, o?.signal);
+				return fauxAssistantMessage("lineB stopped");
+			},
+			// 3. ROOT's continuation run after failure, placing the moved elevation!
+			fauxAssistantMessage("root recovered moved elevation"),
+		]);
+
+		const open = await worker.harness(context);
+		// Start a QA run on ROOT (stays pinned to ROOT) and keep it busy.
+		const qaDelivery = placeRequestDelivery(
+			open,
+			{
+				kind: "settled",
+				request: "req-f5f-qa" as RequestId,
+				conversation: ROOT_CONVERSATION,
+				toolCall: "tc-f5f",
+				status: "resolved",
+				answer: { text: "triggers failing run on root" },
+			},
+			() => false,
+			context,
+		);
+		await rootFailEntered.promise;
+		await qaDelivery;
+
+		// Keep lineB busy and queue an elevation delivery on lineB.
+		await sendPerson(worker, session, alice, ["busy on B"], "f5f-b-busy", lineB);
+		await lineBEntered.promise;
+
+		const elevPromise = placeRequestDelivery(
+			open,
+			{
+				kind: "elevation",
+				id: "elev-f5f-1",
+				conversation: lineB,
+				text: "moved elevation survives failure on destination",
+				place: "Pi",
+				why: "taken-back",
+			},
+			() => false,
+			context,
+		);
+		await eventually(
+			async () =>
+				(await open.durable.commit(
+					(tx) => tx.submissionByRequest(conversationId(lineB), "elev-f5f-1"),
+					context,
+				)) !== undefined,
+		);
+
+		// Move lineB -> existing ROOT while ROOT is STILL busy: elevation re-homes to ROOT and stays queued!
+		const m2 = await moveAs(worker, {
+			requestId: "f5f-m2",
+			to: { kind: "existing", conversation: ROOT_CONVERSATION },
+			onRunning: { kind: "stop" },
+		});
+		assert.equal(m2.kind, "moved", JSON.stringify(m2));
+		assert.equal(m2.conversation, ROOT_CONVERSATION);
+
+		// Now fail ROOT's active run: `waitForPlacement` must observe ROOT's failure and admit `continue` on ROOT!
+		rootFailRelease.resolve();
+		const receipt = await elevPromise;
+		assert.equal(receipt.kind, "delivered");
+		await waitIdle(worker, ROOT_CONVERSATION);
+		assert.ok(
+			(await allEntries(worker, ROOT_CONVERSATION)).some(
+				(e) => e.kind === "pi.things.elevation-ended" && entryText(e).includes("moved elevation survives failure"),
+			),
+			"moved elevation placed on ROOT after ROOT's run failed",
+		);
 	});
 });

@@ -13,7 +13,12 @@ import { refuseUnshown } from "./unshown.ts";
 export type PlaceOptions<T> = {
 	readonly conversation: ConversationKey | undefined;
 	readonly requestId?: string;
-	readonly followMain?: boolean;
+	/**
+	 * `"main"` always routes to current main (elevations and top-level notices); `"pin"` stays on the named
+	 * conversation even if main moved away (question answers and passive writes), while still deduplicating
+	 * `requestId` across named, main, and past lines.
+	 */
+	readonly routing?: "main" | "pin";
 	readonly commit?: <R>(
 		fn: (tx: Tx) => Promise<{ readonly commit: boolean; readonly result: R }>,
 		context: Context,
@@ -69,8 +74,10 @@ export async function placeOnLine<T>(
 
 	// Predict the initial destination so `prepare` runs once on the common path.
 	let key: ConversationKey;
-	if (options.conversation === undefined || options.followMain) {
+	if (options.conversation === undefined || options.routing === "main") {
 		key = await open.main(context);
+	} else if (options.routing === "pin") {
+		key = options.conversation;
 	} else {
 		const snap = open.mainState();
 		key =
@@ -120,8 +127,10 @@ export async function placeOnLine<T>(
 
 			// Rules 2, 3, 4: resolve the exact destination inside this commit.
 			let dest: ConversationKey;
-			if (movedMain !== undefined) {
-				if (options.conversation === undefined || options.followMain) dest = movedMain;
+			if (options.routing === "pin" && options.conversation !== undefined) {
+				dest = options.conversation;
+			} else if (movedMain !== undefined) {
+				if (options.conversation === undefined || options.routing === "main") dest = movedMain;
 				else if (options.conversation === movedMain) dest = options.conversation;
 				else if (rawMain!.past.includes(options.conversation)) {
 					const followed = followChain(rawMain!, options.conversation);
@@ -142,7 +151,7 @@ export async function placeOnLine<T>(
 					}
 					dest = options.conversation;
 				}
-			} else if (options.conversation === undefined || options.followMain) {
+			} else if (options.conversation === undefined || options.routing === "main") {
 				const now = settings.value;
 				if (now?.known === true && now.main !== key) {
 					return { commit: false, result: { kind: "retry", next: now.main } };

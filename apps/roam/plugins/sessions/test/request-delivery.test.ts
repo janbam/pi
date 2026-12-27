@@ -58,6 +58,7 @@ import {
 	fauxAssistantMessage,
 	Harness,
 	MemoryStorage,
+	type SubmissionId,
 	type SubmissionRecord,
 	ThingRequest,
 	type Tx,
@@ -91,13 +92,21 @@ const open = (durable: Harness) => ({
 	place: async <T>(
 		options: {
 			readonly conversation: ConversationKey | undefined;
+			readonly requestId?: string;
 			readonly admit: (tx: Tx, key: ConversationKey, target: Conversation) => Promise<T>;
+			readonly existing?: (submission: SubmissionId, conversation: ConversationKey) => T;
 		},
 		ctx: Context,
 	) => {
 		const key = options.conversation ?? ("1" as ConversationKey);
 		const target = (await durable.conversation(conversationId(key), ctx))!;
-		return durable.commit((tx) => options.admit(tx, key, target), ctx);
+		return durable.commit(async (tx) => {
+			if (options.requestId !== undefined && options.existing !== undefined) {
+				const found = await tx.submissionByRequest(conversationId(key), options.requestId);
+				if (found !== undefined) return options.existing(found.id, key);
+			}
+			return options.admit(tx, key, target);
+		}, ctx);
 	},
 });
 const live = () => false;
