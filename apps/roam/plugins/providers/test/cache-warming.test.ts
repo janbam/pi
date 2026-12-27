@@ -645,6 +645,29 @@ describe("the conversation's run ending", () => {
 		assert.equal(w.busy, 0, "the next would come past the half hour");
 	});
 
+	it("stopping the idle runs ends an idle one, its refresh in flight aborted; the next response warms again", async () => {
+		const signals = stalled();
+		await answered(response());
+		await ended();
+		await after(SHORT_DELAY);
+		assert.deepEqual([signals.length, w.busy], [1, 1]);
+		w.warming.stopIdle();
+		assert.equal(w.busy, 0, "the worker may sleep");
+		assert.equal(signals[0]!.aborted, true);
+		await after(SHORT_DELAY);
+		assert.equal(signals.length, 1, "nothing refreshes the entry any more");
+		await answered(response());
+		await after(SHORT_DELAY);
+		assert.deepEqual([signals.length, w.busy], [2, 1]);
+	});
+
+	it("stopping the idle runs leaves the one of a conversation at work", async () => {
+		await answered(response());
+		w.warming.stopIdle();
+		await after(SHORT_DELAY);
+		assert.deepEqual([w.refreshes.length, w.busy], [1, 1]);
+	});
+
 	it("a second end (a later run's that sent no request) leaves an idle run as it is", async () => {
 		await answered(response());
 		await ended();

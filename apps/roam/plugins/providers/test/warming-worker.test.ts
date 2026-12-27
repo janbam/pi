@@ -186,6 +186,9 @@ describe("a warmed conversation's run ending, on a session's worker", () => {
 			);
 			assert.equal(await refreshes("Review the diff"), 0, "no refresh for the subagent");
 			assert.equal(JSON.parse(await probe.inspect({}, context)).busy, 1);
+			// Another plugin on the worker ends it.
+			await probe.stopWarming(context);
+			assert.equal(JSON.parse(await probe.inspect({}, context)).busy, 0, "the idle conversation is let go");
 		} finally {
 			probe.release();
 			requests.release();

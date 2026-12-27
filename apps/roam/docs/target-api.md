@@ -3139,7 +3139,8 @@ the run that answered ends (Durable's `onRunEnd`: answered, aborted, failed or r
 the conversation's next run, also one a queued input started in the same commit), a conversation that isn't top-level
 (a subagent's) stops warming, nobody answers it; a top-level one goes idle for good (a later run ends it at its first request), stopping at once when its next refresh
 would come past the half hour after its request. An armed run keeps the worker alive (`WorkerBusy`). Turning "Keep
-cache warm" off, Use taken back, and the harness closing end the runs they concern at once. Nothing of it is durable: a
+cache warm" off, Use taken back, and the harness closing end the runs they concern at once, and another plugin ends the
+idle ones through `WarmingControl` (`/v1/worker/providers`). Nothing of it is durable: a
 reload or the worker's stop ends every run; the next response starts warming again.
 
 **A kind's own credential and models.** A kind keeping its own pi-ai credential refreshes it as the built-in kinds do:
