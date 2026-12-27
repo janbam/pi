@@ -151,6 +151,24 @@ it("opens a closed thought at detail 3 and the folded step on a phone at detail 
 	assert.ok(document.querySelector("[data-test-side] [data-step]") === null);
 });
 
+it("keeps an addressed thought closed when a later ask expires", async () => {
+	const w = await fixture();
+	await w.detail(3);
+	await w.probe.stream({ text: "", thinking: "Read once.", deltas: 1 }, context);
+	await w.answer("Done.");
+	const [thought, answer] = await w.entries();
+	await w.show({ revealEntry: thought!.id });
+	await w.page.screen.findByText("Read once.");
+	await w.page.user.click(document.querySelector<HTMLElement>("[data-transcript-thought-row]")!);
+	await waitFor(() => assert.ok(w.page.screen.queryByText("Read once.") === null));
+
+	w.reveal(answer!.id);
+	await waitFor(() => assert.ok(document.querySelector(`[data-reveal-entry="${answer!.id}"]`)));
+	await waitFor(() => assert.ok(document.querySelector(`[data-reveal-entry="${thought!.id}"]`)));
+	await w.page.loaded();
+	assert.ok(w.page.screen.queryByText("Read once.") === null, "restoring a placed link must not reopen the thought");
+});
+
 it("opens the summary of a compaction marker", async () => {
 	const w = await fixture();
 	const [id] = await w.probe.markers({ entries: [{ kind: "manual", text: "Compacted summary body" }] }, context);

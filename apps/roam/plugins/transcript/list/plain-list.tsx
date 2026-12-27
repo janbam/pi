@@ -93,7 +93,7 @@ type Reveal = {
 export type PlainListProps<R extends { readonly key: string }> = {
 	readonly rows: readonly R[];
 	/** Draws a row (memoized by the row: an unchanged row is the same object). */
-	readonly renderRow: (row: R, visit: object | undefined) => ReactNode;
+	readonly renderRow: (row: R, visit: Visit | undefined) => ReactNode;
 	/** The row's identity for scroll restoration, separate from a live row's render key. */
 	readonly anchorOf: (row: R) => string;
 	/** A previous anchor that still names the row, such as a streaming answer's key after commit. */
@@ -880,7 +880,7 @@ type ListRowProps<R extends { readonly key: string }> = {
 	readonly anchor: string;
 	readonly alias: string | undefined;
 	readonly visit: Visit | undefined;
-	readonly renderRow: (row: R, visit: object | undefined) => ReactNode;
+	readonly renderRow: PlainListProps<R>["renderRow"];
 	readonly mounted: (element: HTMLDivElement | null) => void;
 };
 

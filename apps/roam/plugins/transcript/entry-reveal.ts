@@ -102,13 +102,11 @@ export function useRevealedStep(session: SessionId, spot: StepsSpot): StepMark |
 	return mark?.run === spot.run && mark.step === spot.step ? mark : undefined;
 }
 
-/** Publish a mark for the visit's lifetime. Addressed rows stay marked, but their step only briefly. */
-export function useStepMark(
-	session: SessionId,
-	conversation: ConversationKey,
-	mark: StepMark | undefined,
-	addressed: boolean,
-) {
+/**
+ * Mark the step briefly or until the visit ends, whichever comes first. In a wide session frame opening Steps
+ * can replace a message link's address immediately, ending its visit and clearing its mark.
+ */
+export function useStepMark(session: SessionId, conversation: ConversationKey, mark: StepMark | undefined) {
 	const host = useHost();
 	useLayoutEffect(() => {
 		if (!mark) return;
@@ -116,10 +114,10 @@ export function useStepMark(
 		const slot = slotOf(host, StepReveal, partOf(session, conversation));
 		slot.set(mark);
 		const clear = () => void slot.set((current) => (current === mark ? undefined : current));
-		const timer = addressed ? setTimeout(clear, MARKED_MS) : undefined;
+		const timer = setTimeout(clear, MARKED_MS);
 		return () => {
 			clearTimeout(timer);
 			clear();
 		};
-	}, [host, session, conversation, mark, addressed]);
+	}, [host, session, conversation, mark]);
 }

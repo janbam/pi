@@ -52,7 +52,7 @@ import { type HandedShown, useHandedSends } from "./handed-sends.tsx";
 import { WaitingLines } from "./in-place.ts";
 import { useKnownMentions } from "./known-mentions.ts";
 import listStyles from "./list/plain-list.module.css";
-import { PlainList } from "./list/plain-list.tsx";
+import { PlainList, type PlainListProps } from "./list/plain-list.tsx";
 import type { LiveStore } from "./live-store.ts";
 import { ChipsProvider } from "./mention-chip.tsx";
 import { copyWithMentions } from "./mention-copy.ts";
@@ -502,7 +502,11 @@ function Conversation(
 	const mentions = useKnownMentions(session, conversation, items);
 	// One per shown conversation: `Conversation` is keyed by it.
 	const [paths] = useState(() => new PathMentions());
-	const renderRow = useCallback((row: AnyRow, visit: object | undefined) => <RowView row={row} expand={visit} />, []);
+	// Restoring a placed link after a page ask must not reopen a thought the reader closed.
+	const renderRow = useCallback<PlainListProps<AnyRow>["renderRow"]>(
+		(row, visit) => <RowView row={row} expand={row.kind === "thought" && visit?.isPlaced() ? undefined : visit} />,
+		[],
+	);
 	const { overlap } = useAction(props.feed);
 	const onEarlier = useCallback(() => model.loadEarlier(overlap), [model, overlap]);
 	const restoreAnchor = useCallback(
@@ -526,9 +530,7 @@ function Conversation(
 							<ConversationPathReader paths={paths} where={mentions.where} />
 							<PictureViewer handle={pictures} urls={pictureUrls} finalFocus={finalFocus} />
 							<StepsSheet session={session} models={parts.models}>
-								{opening && opening.request === request && (
-									<RevealOpener open={opening.open} addressed={!request.dropAsk} />
-								)}
+								{opening && opening.request === request && <RevealOpener open={opening.open} />}
 								{/* A named region (a labelled `section`), never a live region (`role="log"`): Elanor's Ticker and
 					    Marker announce a run's line and a marker themselves, and inside a live region they would be read
 					    twice. */}
@@ -567,11 +569,11 @@ function Conversation(
 }
 
 /** Open once, as if pressed, only when the list reached this visit's row. */
-function RevealOpener({ open, addressed }: { readonly open: RevealOpen; readonly addressed: boolean }) {
+function RevealOpener({ open }: { readonly open: RevealOpen }) {
 	const { session, conversation } = useTranscript();
 	const openSteps = useOpenSteps();
 	const openContext = useOpenContext();
-	useStepMark(session, conversation, open.kind === "steps" && openSteps ? open : undefined, addressed);
+	useStepMark(session, conversation, open.kind === "steps" && openSteps ? open : undefined);
 	// The pane's callbacks can change when it opens. The request alone makes a new press.
 	const press = useEffectEvent((target: RevealOpen) => {
 		if (target.kind === "steps") openSteps?.({ conversation, run: target.run, step: target.step });
