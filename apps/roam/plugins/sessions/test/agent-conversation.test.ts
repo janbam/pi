@@ -68,6 +68,8 @@ import {
 	type EntriesPage,
 	type ImageReference,
 } from "../contract.ts";
+import { HandCompaction, type HandCompactor } from "../contract.worker.ts";
+import { handRequests } from "../hand-compaction.ts";
 import { StopsDoc } from "../stop.ts";
 import { type SessionsServer, sessionsServer } from "./sessions.ts";
 
@@ -89,7 +91,7 @@ beforeEach(async () => {
 	w = await harnessWorld(context, {
 		session,
 		server: s.n.host,
-		facets: [CONVERSATIONS],
+		facets: [CONVERSATIONS, { name: "test.relay", facet: defineFacet(() => {}) }],
 		holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
 		settings: SETTINGS,
 	});
@@ -860,6 +862,75 @@ describe("a Stop", () => {
 });
 
 describe("a compaction asked by hand", () => {
+	/** Change only the responder, leaving the same worker, conversation and callers live. */
+	function relay(handler?: HandCompactor) {
+		return w.reload(
+			"test.relay",
+			context,
+			defineFacet((_host, self) => {
+				if (handler) self.contribute(HandCompaction, handler);
+			}),
+		);
+	}
+
+	it("delivers once across callers before there is anything to cut, and a decline uses Durable", async () => {
+		const bob = await s.n.person("Bob");
+		const ann = await s.n.person("Ann");
+		for (const person of [bob, ann])
+			await s.n.role(session, agent, { kind: "person", person: person.person }, "editor");
+		const calls: Parameters<HandCompactor>[0][] = [];
+		await relay(async (request) => {
+			calls.push(request);
+			return "sent";
+		});
+		const ask = (person: typeof bob) =>
+			feeding(person, async (feed, ctx) =>
+				withTicks(feed, "configure")!.compact({ instructions: "keep\nboth" }, ctx),
+			);
+		assert.equal(await ask(bob), "sent");
+		assert.deepEqual(calls, [
+			{
+				conversation: ROOT_CONVERSATION,
+				by: { kind: "person", person: bob.person, name: bob.name },
+				instructions: "keep\nboth",
+			},
+		]);
+		// Race at the worker boundary, not the link: either network call could otherwise finish before the other arrives.
+		const handlers = await w.host.registry(HandCompaction, context);
+		const offer = handRequests();
+		const first = offer(handlers, calls[0]!, context);
+		const second = offer(
+			handlers,
+			{ conversation: ROOT_CONVERSATION, by: { kind: "person", person: ann.person, name: ann.name } },
+			context,
+		);
+		assert.deepEqual(await Promise.all([first, second]), ["sent", "pending"]);
+		assert.equal(calls.length, 2);
+		await relay(async () => "pass");
+		await refused(ask(ann), "invalid", "nothingToCompact");
+	});
+
+	it("a failing or unloaded responder never holds the next request", async () => {
+		const bob = await s.n.person("Bob");
+		await s.n.role(session, agent, { kind: "person", person: bob.person }, "editor");
+		await feeding(bob, async (feed, ctx) => {
+			const ask = () => withTicks(feed, "configure")!.compact({}, ctx);
+			await relay(async () => {
+				throw new Error("not delivered");
+			});
+			await assert.rejects(ask());
+			const entered = Promise.withResolvers<void>();
+			await relay(async () => {
+				entered.resolve();
+				return new Promise<never>(() => {});
+			});
+			const abandoned = refused(ask(), "invalid", "compactionFailed");
+			await entered.promise;
+			await relay();
+			await abandoned;
+			await refused(ask(), "invalid", "nothingToCompact");
+		});
+	});
 	it("summarizes with the asker's instructions and places its summary", async () => {
 		const bob = await s.n.person("Bob");
 		await s.n.role(session, agent, { kind: "person", person: bob.person }, "editor");

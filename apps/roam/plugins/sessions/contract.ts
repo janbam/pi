@@ -676,7 +676,7 @@ export type Compact = Static<typeof Compact>;
 
 /**
  * The command a session's composer runs itself (`/compact [instructions]`, pi's): it asks for `compact` for a reader
- * with Configure and never reaches the agent. As pi's built-in commands win over prompt templates, a template of this
+ * with Configure. A worker plugin may relay the request to the agent. As pi's built-in commands win over prompt templates, a template of this
  * name is left out.
  */
 export const COMPACT_COMMAND = "compact";
@@ -696,7 +696,7 @@ export const COMPACT_COMMAND = "compact";
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
-	version: 1,
+	version: 2,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -708,7 +708,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		withdraw: method(Withdraw, Withdrawal),
 		take: method(obj({ item: int({ min: 1 }) }), bool()),
 		abort: method(),
-		compact: method(Compact),
+		compact: method(Compact, union([nul(), oneOf("sent", "pending")])),
 		// A running compaction's task id, as the view's `pi.live` lists it.
 		cancelCompaction: method(obj({ task: int({ min: 1 }) })),
 	},

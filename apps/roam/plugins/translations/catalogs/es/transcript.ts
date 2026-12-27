@@ -189,6 +189,8 @@ export const catalog = {
 		detailCommand: "Nivel de detalle…",
 		compactCommand: "Compactar contexto…",
 		compactTitle: "Instrucciones personalizadas para el resumen (opcional)",
+		compactSent: "Solicitud enviada al agente.",
+		compactPending: "El agente ya tiene una solicitud pendiente.",
 		compactNow: "Compactar ahora",
 		compactWith: (instructions: string) => `Compactar con: ${instructions}`,
 		commandsTitle: "Comandos",

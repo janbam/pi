@@ -180,6 +180,8 @@ export const catalog = {
 		detailCommand: "세부 수준…",
 		compactCommand: "컨텍스트 압축…",
 		compactTitle: "요약용 사용자 지정 지침(선택 사항)",
+		compactSent: "에이전트에게 요청을 보냈습니다.",
+		compactPending: "에이전트에 이미 대기 중인 요청이 있습니다.",
 		compactNow: "지금 압축",
 		compactWith: (instructions: string) => `다음 지침으로 압축: ${instructions}`,
 		commandsTitle: "명령",

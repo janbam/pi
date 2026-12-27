@@ -3300,7 +3300,7 @@ removes and renames in every session below P.
 | **Request** (`request`) | Participant (people only) | `raise` (section 13) |
 | **Make** (`make`) | each kind's `make` | `makeThing`, `makeWorkspace`, through the contract's internal tick `make`, granted while `makes` offers anything (things-decisions 173): each kind's `make` decides who may make it (Editor for most built-ins; a forum thread's Participant) |
 | **Move** (`move`) | Editor | `removeThing({ thing })` (a thing living here: removing deletes it), `moveThing` (below), and for a workspace right below `removeWorkspace({ workspace })` (removes it with its subtree), `archiveWorkspace({ workspace, archived })` (archives it with its subtree, or restores one: below), and `moveWorkspace({ workspace, to })` (moves it with its subtree, Move here and at `to` and Share in it; what it would take first: `MovePreview`; "Moving a workspace", below). There is no linking: every thing lives in one place |
-| **Rename** (`rename`) | Editor | `setName({ name })` and `setOpensWith({ opensWith })` of the workspace itself (its "Opens with": a view, or an app, holding below), `renameThing({ thing, name })` and `setView({ thing, view })` (a thing's "Opens with") for things living here |
+| **Rename** (`rename`) | Editor | `setName({ name, was? })` and `setOpensWith({ opensWith })` of the workspace itself (its "Opens with": a view, or an app, holding below), `renameThing({ thing, name })` and `setView({ thing, view })` (a thing's "Opens with") for things living here |
 | **Hide** (`hide`) | `{ people: editor, agents: admin }` (a session's own agents don't hide what comes down to it) | `hideThing({ thing, shown })` for things from above (one that doesn't come down here from the workspace above, living here, gone or of another place, is refused with one message, `fromAboveOnly`): hiding (`shown: false`) a thing of an `override` kind hides every one of its kind from above there and below, but one shown there by its own switch (none falls back to one further up; things-decisions 235), showing one brings it back (in a quiet place, or one hidden with its kind: among the override things shown there the nearest applies); `setShowsThings` (the default for things from above: shown, or all hidden, whatever their kind; Settings' "Inherit things" switch); hidden rows in lists |
 | **Share** (`share`) | Admin | `roles` (the plugin roles offered here, below), `setRole`, `setRoleExtra`, `unsetRole`, `setPrivate`, `invite`, `inviteLink`, `revokeInvite`, `makeGroup`, `removeGroup` (section 10); the picker (`usePicker`, section 14) |
 
@@ -4284,9 +4284,7 @@ A name someone chose (the agents' make tool, server code, a person's rename afte
   (`""`: it gives none, and the stand-in stays).
 - **The server** (`OwnAgent.name`) renames S, as the server, if its name is still the stand-in, then clears `standIn`
   either way (`naming` turns false). A person's rename before the first message, or the agents' own
-  (`pi__things__workspace__rename`, section 6), differs from the stand-in and stays. Safe to repeat. The read of the
-  name and the rename are two steps: a rename landing between them is replaced (accepted; closing it needs a rename that
-  checks the name it replaces).
+  (`pi__things__workspace__rename`, section 6), differs from the stand-in and stays. Safe to repeat. The optional `was` checks the previous name inside the rename transaction; a mismatch refuses with `invalid` details `"name_changed"`.
 
 ### Archived
 
@@ -4430,7 +4428,7 @@ What the session does with it:
   its size; `image(ref)` answers the bytes) and with each input's mentions' expansion blocks emptied in place (section
   6, "Mentions"), and each system message without its text, saying its characters (`emptied`; Session
   Info shows the text, with Configure); a key of no conversation of S answers `view: null` and refuses the methods.
-  `compact({ instructions? })` (`Compact`: what the summary should keep, at most `SAID_MAX` characters) starts
+  `compact({ instructions? })` (`Compact`: what the summary should keep, at most `SAID_MAX` characters) first offers a person’s request to `HandCompaction` (section “The transcript” in sessions.md). Unless taken, it starts
   Durable's manual compaction of the conversation once the harness is ready, as a send waits, and answers once
   it ended, as pi's `/compact` does (refused "Nothing to compact yet" when there was nothing to cut, and with the error
   when its summary failed; one asked by hand at a time per conversation, a second meanwhile refused): the conversation keeps

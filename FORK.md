@@ -86,3 +86,11 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 **Used by** notes.
 
 **At a merge** Keep the Agents v1 to v2 migration and SessionSummary v2; never infer an automatic name for an old row. The Workspaces table is unchanged.
+
+## Hand compaction responder
+
+**Promises** HandCompaction offers a person’s request to a worker plugin before Durable makes a task. A decline keeps normal compaction. The composer reports delivery and repeats.
+
+**Used by** seatbelt.
+
+**At a merge** Keep the offer before Durable and the response in both the menu and slash command. AgentConversation v2 returns null for normal compaction.

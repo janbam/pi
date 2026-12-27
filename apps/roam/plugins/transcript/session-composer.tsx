@@ -217,10 +217,20 @@ function Wired(
 	// one is out reaches the worker, which refuses it. One function while Configure stays.
 	const host = useHost();
 	const compactor = feed.can.configure;
+	// Both the slash command and the menu report a relay in the composer's existing notice.
+	const [compactNotice, setCompactNotice] = useState<string>();
 	const { overlap: compacting } = useAction(compactor);
 	const compact = useMemo<Compacting | undefined>(
-		() => compactor && ((args) => compacting((ctx) => compactor.compact(args, ctx))),
-		[compactor, compacting],
+		() =>
+			compactor &&
+			(async (args) => {
+				setCompactNotice(undefined);
+				const result = await compacting((ctx) => compactor.compact(args, ctx));
+				if (result.kind === "done" && result.value !== null)
+					setCompactNotice(t(result.value === "sent" ? "compactSent" : "compactPending"));
+				return result;
+			}),
+		[compactor, compacting, t],
 	);
 	const reader = useMe();
 	const person = reader?.kind === "person" ? reader.person : undefined;
@@ -268,13 +278,14 @@ function Wired(
 	// Stop's `abort`: the reference's own method, one function while Stop stays.
 	const stop = feed.can.stop?.abort;
 	useStopRun(busy ? stop : undefined);
-	// Compact context…'s refusal ("Nothing to compact yet"), said above the field as a refused pick is.
-	const [refused, setRefused] = useState<string>();
 	const notice = useMemo(
-		() => (refused === undefined ? choice.notice : { text: refused, onClose: () => setRefused(undefined) }),
-		[refused, choice.notice],
+		() =>
+			compactNotice === undefined
+				? choice.notice
+				: { text: compactNotice, onClose: () => setCompactNotice(undefined) },
+		[compactNotice, choice.notice],
 	);
-	useCompactContext(compact, setRefused);
+	useCompactContext(compact, setCompactNotice);
 	// A subagent's composer names it.
 	const placeholder = name === undefined ? undefined : t("placeholderTo", name);
 	// Where the composer goes, a refused or failed agent thing or choice says so (the transcript's hold is ready).

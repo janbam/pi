@@ -194,6 +194,8 @@ export const catalog = {
 		detailCommand: "詳細程度…",
 		compactCommand: "壓縮 Context…",
 		compactTitle: "摘要的自訂指示（選填）",
+		compactSent: "請求已傳送給代理程式。",
+		compactPending: "代理程式已有待處理的請求。",
 		compactNow: "立即壓縮",
 		compactWith: (instructions: string) => `依此指示壓縮：${instructions}`,
 		commandsTitle: "指令",

@@ -331,7 +331,7 @@ references, mentions' expansions emptied, system messages without their text, wh
 `pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when the run already took it from the
 queue), `returned` (followed state: the caller's queued messages Stops withdrew, live, from the conversation's
 `ReturnsDoc`) and `take({ item })` (each taken back once), `abort()` (Stop), `compact({ instructions? })` (Configure:
-Durable's manual compaction, started once the harness is ready and answered once it ended, as pi's `/compact`: refused
+a worker plugin can take this over, otherwise Durable's manual compaction, started once the harness is ready and answered once it ended, as pi's `/compact`: refused
 "Nothing to compact yet" when there was nothing to cut, and with the error when its summary failed (else the
 transcript's marker would just go); one asked by hand at a time per conversation (a second meanwhile refused "A
 compaction is already running"); the summary placed at once when idle, else at the run's next step;
@@ -342,6 +342,8 @@ fail the run, by stopping the conversation as Stop does (the run "Stopped", a ha
 longer listed is left as it ended; an automatic one cancelled may start again at the run's next step, as in pi). One
 local object per conversation follows Durable's view and its `ReturnsDoc` once, however many people read them. A page's
 holder built against another version of its contract gets `contract_mismatch` and reloads.
+
+**Manual compaction:** contribute a `HandCompactor` to `HandCompaction` from `/v1/worker/sessions`. The first contribution in plugin order gets `({ conversation, by, instructions? }, context)` for a person's slash command or menu request before any Durable task. Return `"pass"` for normal compaction, `"sent"` once delivered, or `"pending"` if a previous delivery still awaits action. Roam shares an in-flight delivery across callers and reports a repeat as pending; after delivery the plugin tracks pending work. Honor context cancellation: unloading during delivery fails the request rather than also starting Durable.
 
 **Only its sender takes a queued input back** (`withdraw` checks the queued item's author against the caller, by
 person: any of their sign-ins), never a holder of Stop: Stop withdraws every person's typed queued message at once,

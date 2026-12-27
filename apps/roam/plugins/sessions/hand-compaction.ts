@@ -11,10 +11,48 @@
 // so its first phase may begin meanwhile, and at most the summary request it started then is wasted. An automatic
 // compaction doesn't count (Durable lets those overlap, the furthest cut winning).
 
-import { type Context, invalid } from "@earendil-works/pi-roam/v1";
+import {
+	awaitWithContext,
+	type Context,
+	invalid,
+	type RegistryValue,
+	until,
+	withCancel,
+} from "@earendil-works/pi-roam/v1";
 import { type Conversation, LiveDoc } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import type { HandCompactor } from "./contract.worker.ts";
 import { messages } from "./messages.ts";
+
+/** Share one delivery across simultaneous callers of the same conversation, never across sessions. */
+export function handRequests() {
+	const active = new Map<string, ReturnType<HandCompactor>>();
+	return async (
+		handlers: RegistryValue<HandCompactor | undefined>,
+		request: Parameters<HandCompactor>[0],
+		ctx: Context,
+	) => {
+		const handler = handlers.value;
+		if (!handler) return "pass";
+		const key = request.conversation;
+		const prior = active.get(key);
+		if (prior) return (await awaitWithContext(prior, ctx)) === "pass" ? "pass" : "pending";
+
+		// If a plugin disappears during delivery, cancel its work and release even a caller of a stuck handler.
+		const turn = withCancel(ctx);
+		const retired = until(handlers, (value) => value !== handler, turn.context).then((): never => {
+			throw failed("The compaction handler was unloaded.");
+		});
+		const delivery = Promise.race([Promise.resolve().then(() => handler(request, turn.context)), retired]);
+		active.set(key, delivery);
+		try {
+			return await delivery;
+		} finally {
+			active.delete(key);
+			turn.cancel();
+		}
+	};
+}
 
 /** Compacts `conversation` of `open` with `instructions`, answering once done; refused when it made no summary. */
 export async function compactByHand(
@@ -23,7 +61,6 @@ export async function compactByHand(
 	context: Context,
 	instructions?: string,
 ): Promise<void> {
-	await open.ready(context);
 	const task = await conversation.compact(instructions, context);
 	const live = await open.durable.snapshot(LiveDoc, conversation.id, context);
 	if (live?.compactions?.some(({ trigger, taskId }) => trigger === "manual" && taskId < task) === true) {
