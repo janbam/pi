@@ -47,7 +47,7 @@ export async function mainNow(
 	settings: RegistryValue<SessionSettings | undefined | null>,
 	context: Context,
 ): Promise<ConversationKey> {
-	const local = open.mainState()?.main;
+	const local = open.mainState()?.main ?? undefined;
 	if (local !== undefined) return local;
 	const known = await until(settings, (value) => value !== undefined, context);
 	if (known === null || known === undefined)
@@ -74,7 +74,10 @@ export async function placeOnLine<T>(
 	} else {
 		const snap = open.mainState();
 		key =
-			snap !== undefined && snap.main !== options.conversation && snap.past.includes(options.conversation)
+			snap !== undefined &&
+			snap.main !== null &&
+			snap.main !== options.conversation &&
+			snap.past.includes(options.conversation)
 				? (followChain(snap, options.conversation) ?? options.conversation)
 				: options.conversation;
 	}
@@ -91,20 +94,21 @@ export async function placeOnLine<T>(
 		refuseEnded();
 
 		const outcome = await runCommit<CommitOutcome<T>>(async (tx) => {
-			// Read `MainDoc` only once a move has created it: never-moved sessions pay zero extra reads.
-			const main = open.hasMainDoc() ? await tx.doc(MainDoc) : undefined;
+			// Read `MainDoc` only once a move has staged it; a doc with `main: null` still means "never moved".
+			const rawMain = open.hasMainDoc() ? await tx.doc(MainDoc) : undefined;
+			const movedMain = rawMain?.main ?? undefined;
 			// Rule 1: look up `requestId` on named line, `main`, and `past` (skip extra lookup on never-moved single-line).
 			if (
 				options.requestId !== undefined &&
-				(main !== undefined ||
+				(movedMain !== undefined ||
 					options.existing !== undefined ||
 					(options.conversation !== undefined && options.conversation !== key))
 			) {
 				const candidates = new Set<ConversationKey>();
 				if (options.conversation !== undefined) candidates.add(options.conversation);
-				if (main !== undefined) {
-					candidates.add(main.main);
-					for (const past of main.past) candidates.add(past);
+				if (movedMain !== undefined) {
+					candidates.add(movedMain);
+					for (const past of rawMain!.past) candidates.add(past);
 				} else candidates.add(key);
 				for (const candidate of candidates) {
 					const found = await tx.submissionByRequest(conversationId(candidate), options.requestId);
@@ -116,18 +120,27 @@ export async function placeOnLine<T>(
 
 			// Rules 2, 3, 4: resolve the exact destination inside this commit.
 			let dest: ConversationKey;
-			if (main !== undefined) {
-				if (options.conversation === undefined || options.followMain) dest = main.main;
-				else if (options.conversation === main.main || !main.past.includes(options.conversation))
-					dest = options.conversation;
-				else {
-					const followed = followChain(main, options.conversation);
+			if (movedMain !== undefined) {
+				if (options.conversation === undefined || options.followMain) dest = movedMain;
+				else if (options.conversation === movedMain) dest = options.conversation;
+				else if (rawMain!.past.includes(options.conversation)) {
+					const followed = followChain(rawMain!, options.conversation);
 					if (followed === undefined) {
 						throw forbidden(`harness: conversation ${options.conversation} is not the one this session shows`, {
 							message: messages.message("notShown"),
 						});
 					}
 					dest = followed;
+				} else {
+					// Refuse any named ownerless line outside `main` and `past` (even empty), so neither a pre-MainLine
+					// root nor an unpromoted target can take work out of sight; subagent-owned lines stay reachable.
+					const record = await tx.conversation(conversationId(options.conversation));
+					if (record !== undefined && record.owner === undefined) {
+						throw forbidden(`harness: conversation ${options.conversation} is not the one this session shows`, {
+							message: messages.message("notShown"),
+						});
+					}
+					dest = options.conversation;
 				}
 			} else if (options.conversation === undefined || options.followMain) {
 				const now = settings.value;

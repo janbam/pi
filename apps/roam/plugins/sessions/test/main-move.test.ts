@@ -56,6 +56,7 @@ import {
 	AgentDoc,
 	type ConversationId,
 	defineExtension,
+	defineTask,
 	type EntryRecord,
 	fauxAssistantMessage,
 	fauxProvider,
@@ -159,6 +160,17 @@ function makePng(width: number, height: number): string {
 		chunk("IEND", Buffer.alloc(0)),
 	]).toString("base64");
 }
+
+const ANCHOR_TASK = defineTask<null, { readonly phase: "idle" }, null>({
+	name: "test:subagent-anchor",
+	version: 1,
+	initial: () => ({ phase: "idle" }),
+	phases: {
+		idle: (_task, runtime, ctx) =>
+			runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx),
+	},
+	abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+});
 
 const PNG_32 = makePng(32, 32);
 const MODEL_1 = ids.model("faux-1");
@@ -300,7 +312,7 @@ function testWorkerFacet(provider: ProviderId) {
 				execute: async () => ({ output: [{ type: "text" as const, text: "ok" }] }),
 			});
 			toolsSelf.contribute(HarnessPlugins, [
-				defineExtension({ name: "test.main-move-tools", tools: [runStep, sideStep] }),
+				defineExtension({ name: "test.main-move-tools", tools: [runStep, sideStep], tasks: [ANCHOR_TASK] }),
 			]);
 		});
 		void provider;
@@ -1150,7 +1162,7 @@ describe("guarantee 4: crash atomicity, idempotency, and server away", () => {
 		await restartedOpen.ready(context);
 
 		const persisted = await restartedOpen.durable.snapshot(MainDoc, context);
-		assert.ok(persisted !== undefined);
+		assert.ok(persisted !== undefined && persisted.main !== null);
 		const next = persisted.main;
 		assert.notEqual(next, ROOT_CONVERSATION);
 
@@ -1702,5 +1714,218 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		await s.store.setMain({ agentThing: agent, conversation: legacyBranch }, context);
 		await eventually(async () => (await workerMain(worker)) === legacyBranch);
 		assert.equal(await serverMain(agent), legacyBranch);
+	});
+
+	it("F2: failed first move after staging MainDoc leaves legacy non-root main intact for subsequent sends", async () => {
+		const { session, agent, worker } = await startSession("F2-missing-main");
+		const alice = await s.n.person("Alice");
+		faux.setResponses([fauxAssistantMessage("on legacy"), fauxAssistantMessage("after real move")]);
+
+		const open = await worker.harness(context);
+		const legacyBranch = conversationKey(
+			(await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context)).id,
+		);
+		await s.store.setMain({ agentThing: agent, conversation: legacyBranch }, context);
+		await eventually(async () => (await workerMain(worker)) === legacyBranch);
+
+		// Simulate a non-fatal failure right after `markMainDoc()` during the first move commit so the latch is set
+		// while `MainDoc` has no committed main yet.
+		const realMark = open.markMainDoc.bind(open);
+		let failOnce = true;
+		(open as { markMainDoc: () => void }).markMainDoc = () => {
+			realMark();
+			if (failOnce) {
+				failOnce = false;
+				throw invalid("args", "injected staging failure");
+			}
+		};
+		try {
+			await assert.rejects(() =>
+				moveAs(worker, { requestId: "f2-fail", to: { kind: "fresh" }, onRunning: { kind: "refuse" } }),
+			);
+		} finally {
+			(open as { markMainDoc: () => void }).markMainDoc = realMark;
+		}
+
+		// Unnamed send right behind the failed move must land on `legacyBranch`, NOT on root "1".
+		await sendServer(worker, session, "land on legacy", "f2-send-1");
+		await waitIdle(worker, legacyBranch);
+		assert.equal(await workerMain(worker), legacyBranch);
+		assert.equal(await serverMain(agent), legacyBranch);
+		assert.ok(
+			userInputs(await allEntries(worker, legacyBranch)).some((e) => entryText(e).includes("land on legacy")),
+		);
+		assert.equal(userInputs(await allEntries(worker, ROOT_CONVERSATION)).length, 0);
+
+		// A later real move from `legacyBranch` still works cleanly.
+		const moved = await moveAs(
+			worker,
+			{
+				requestId: "f2-ok",
+				to: { kind: "fresh" },
+				input: { kind: "person", parts: ["now moving"] },
+				onRunning: { kind: "refuse" },
+			},
+			alice,
+		);
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		assert.equal(moved.from, legacyBranch);
+		await waitIdle(worker, moved.conversation);
+		assert.equal(await workerMain(worker), moved.conversation);
+	});
+
+	it("F3: retired sessions mover ends without committing after its replacement has moved", async () => {
+		const { worker } = await startSession("F3-retired-mover");
+		const alice = await s.n.person("Alice");
+		faux.setResponses([fauxAssistantMessage("ok")]);
+
+		const open = await worker.harness(context);
+		const oldMover = await moverOf(worker);
+		const entered = Promise.withResolvers<void>();
+		const release = makeGate();
+		const realFit = open.fitMentions.bind(open);
+		let gateOnce = true;
+		(open as { fitMentions: typeof open.fitMentions }).fitMentions = async (conv, mentions, ctx) => {
+			if (gateOnce) {
+				gateOnce = false;
+				entered.resolve();
+				await waitGate(release, undefined);
+			}
+			return realFit(conv, mentions, ctx);
+		};
+
+		// Start M1 on the old mover with no explicit `from`, paused inside `prepareInput`.
+		const m1 = worker.host.root(
+			(ctx) =>
+				oldMover.move(
+					{
+						requestId: "f3-old",
+						to: { kind: "fresh" },
+						input: { kind: "person", parts: ["from retired mover"] },
+						onRunning: { kind: "refuse" },
+					},
+					ctx,
+				),
+			context,
+			{ principal: alice },
+		);
+		await entered.promise;
+
+		// Reload sessions facet and commit M2 on the replacement mover.
+		await worker.reload(SESSIONS, context);
+		const reg = await worker.host.registry(MainLine, context, { readyTimeout: 500 });
+		const newMover = await until(
+			reg,
+			(each) => each !== undefined && each !== oldMover,
+			within("replacement MainLine", context),
+		);
+		assert.notEqual(newMover, oldMover, "reload must replace MainLine mover");
+		const m2 = await moveAs(worker, { requestId: "f3-new", to: { kind: "fresh" }, onRunning: { kind: "refuse" } });
+		assert.equal(m2.kind, "moved", JSON.stringify(m2));
+		const lineB = m2.conversation;
+
+		// Release M1: the retired mover must end without committing or rebasing onto lineB.
+		release.resolve();
+		await assert.rejects(() => m1);
+		assert.equal(await workerMain(worker), lineB);
+		assert.equal(userInputs(await allEntries(worker, lineB)).length, 0);
+	});
+
+	it("F3: first move omitting from refuses main_changed if legacy setMain moved main during preparation", async () => {
+		const { agent, worker } = await startSession("F3-legacy-setmain-race");
+		const alice = await s.n.person("Alice");
+		const open = await worker.harness(context);
+		const legacyC = conversationKey(
+			(await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context)).id,
+		);
+		const entered = Promise.withResolvers<void>();
+		const release = makeGate();
+		const realFit = open.fitMentions.bind(open);
+		let gateOnce = true;
+		(open as { fitMentions: typeof open.fitMentions }).fitMentions = async (conv, mentions, ctx) => {
+			if (gateOnce) {
+				gateOnce = false;
+				entered.resolve();
+				await waitGate(release, undefined);
+			}
+			return realFit(conv, mentions, ctx);
+		};
+
+		const racingMove = moveAs(
+			worker,
+			{
+				requestId: "f3-race",
+				to: { kind: "fresh" },
+				input: { kind: "person", parts: ["prepared on root"] },
+				onRunning: { kind: "refuse" },
+			},
+			alice,
+		);
+		await entered.promise;
+		await s.store.setMain({ agentThing: agent, conversation: legacyC }, context);
+		await eventually(async () => (await workerMain(worker)) === legacyC);
+		release.resolve();
+
+		const raced = await racingMove;
+		assert.deepEqual(raced, { kind: "refused", reason: "main_changed", main: legacyC });
+		assert.equal(await workerMain(worker), legacyC);
+	});
+
+	it("F4: with MainDoc, named ownerless lines outside main and past are refused even when empty, while subagent lines stay reachable", async () => {
+		const { session, agent, worker } = await startSession("F4-unshown-ownerless");
+		const alice = await s.n.person("Alice");
+		faux.setResponses([fauxAssistantMessage("root msg"), fauxAssistantMessage("subagent answer")]);
+
+		// Write to ROOT, then legacy-switch to `legacyA`, then MainLine-move `legacyA -> lineB` so ROOT is NOT in `past`.
+		await sendPerson(worker, session, alice, ["on root"], "f4-root-1", ROOT_CONVERSATION);
+		await waitIdle(worker, ROOT_CONVERSATION);
+
+		const open = await worker.harness(context);
+		const legacyA = conversationKey(
+			(await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context)).id,
+		);
+		await s.store.setMain({ agentThing: agent, conversation: legacyA }, context);
+		await eventually(async () => (await workerMain(worker)) === legacyA);
+
+		const moved = await moveAs(worker, { requestId: "f4-m1", to: { kind: "fresh" }, onRunning: { kind: "refuse" } });
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		const lineB = moved.conversation;
+
+		// Create an empty unpromoted ownerless branch and a task-owned subagent line.
+		const unpromoted = conversationKey(
+			(await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context)).id,
+		);
+		const subKey = conversationKey(
+			await open.durable.commit(async (tx) => {
+				const taskId = await tx.createTask(ANCHOR_TASK, null, {
+					ownership: { kind: "conversation" },
+					conversationId: conversationId(lineB),
+					background: true,
+				});
+				return (await tx.createConversation({ ownership: { kind: "task", taskId } })).id;
+			}, context),
+		);
+
+		// Pre-MainLine ROOT (not in `past`) is refused for sends and chat.
+		await refused(
+			sendPerson(worker, session, alice, ["stale root"], "f4-stale-root", ROOT_CONVERSATION),
+			"forbidden",
+		);
+		await refused(
+			sendPerson(worker, session, alice, ["chat on root"], "f4-chat-root", ROOT_CONVERSATION, "followUp", "people"),
+			"forbidden",
+		);
+
+		// Empty unpromoted ownerless branch (not in `past`) is ALSO refused (no first-send exemption once MainDoc exists).
+		await refused(sendPerson(worker, session, alice, ["sneak onto empty"], "f4-empty", unpromoted), "forbidden");
+		await refused(
+			sendPerson(worker, session, alice, ["chat on empty"], "f4-chat-empty", unpromoted, "followUp", "people"),
+			"forbidden",
+		);
+
+		// Subagent-owned line outside `main` and `past` stays reachable.
+		await sendPerson(worker, session, alice, ["hello subagent"], "f4-sub", subKey);
+		await waitIdle(worker, subKey);
+		assert.ok(userInputs(await allEntries(worker, subKey)).some((e) => entryText(e).includes("hello subagent")));
 	});
 });

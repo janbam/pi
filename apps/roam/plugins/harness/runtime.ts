@@ -559,7 +559,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 		// One snapshot of `MainDoc` at open: never-moved sessions remember its absence and pay zero per-send reads.
 		let mainState: Readonly<MainState> | undefined = await durable.snapshot(MainDoc, context);
 		let hasMain = mainState !== undefined;
-		sources.onMain(mainState?.main);
+		sources.onMain(mainState?.main ?? undefined);
 		const mainObservation = durable.observeCommits({
 			advance: ({ changes }) => {
 				for (const change of changes) {
@@ -570,7 +570,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 					) {
 						mainState = change.value as Readonly<MainState>;
 						hasMain = true;
-						sources.onMain(mainState.main);
+						sources.onMain(mainState.main ?? undefined);
 					}
 				}
 			},

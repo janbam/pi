@@ -16,20 +16,20 @@ export type LeftRun = {
 	readonly mode: "stop" | "terminate";
 };
 
-/** Session-wide main-line state stored in Durable once a session has moved via `MainLine`. */
+/** Session-wide main-line state stored in Durable once a session has moved via `MainLine` (`main: null` until moved). */
 export type MainState = {
-	main: ConversationKey;
+	main: ConversationKey | null;
 	past: ConversationKey[];
 	follows: Record<ConversationKey, ConversationKey>;
 	leaving: LeftRun[];
 };
 
-/** Durable session document owning the session's main conversation once moved. */
+/** Durable session document owning the session's main conversation once moved (`main: null` means never moved). */
 export const MainDoc = defineDoc<MainState>({
 	kind: harnessPlugin.id("main"),
 	version: 1,
 	scope: "session",
-	initial: () => ({ main: "1" as ConversationKey, past: [], follows: {}, leaving: [] }),
+	initial: () => ({ main: null, past: [], follows: {}, leaving: [] }),
 	checkpointWhen: () => true,
 });
 
@@ -49,6 +49,7 @@ export function followChain(
 	doc: Pick<MainState, "main" | "follows">,
 	from: ConversationKey,
 ): ConversationKey | undefined {
+	if (doc.main === null) return undefined;
 	let current = from;
 	const seen = new Set<ConversationKey>([current]);
 	for (;;) {

@@ -15,10 +15,12 @@ import {
 	forbidden,
 	invalid,
 	type PiRoamPrincipal,
+	type RegistryValue,
 	reportError,
 	type SessionId,
 	until,
 	untilAborted,
+	withAbortSignal,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import {
@@ -164,6 +166,22 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 		const settings = self.registry(SessionSettings);
 		const queue = moveQueue();
 		let facetCtx: Context | undefined;
+		let facetRetired = false;
+		const liveReady = Promise.withResolvers<Context>();
+
+		// Never borrow a foreign caller's context once the mover's facet has retired.
+		const requireFacet = (): Context => {
+			facetCtx?.abortSignal?.throwIfAborted();
+			if (facetRetired || facetCtx === undefined) {
+				throw new DOMException("sessions: main-line mover retired", "AbortError");
+			}
+			return facetCtx;
+		};
+		const preCommitCtx = (callerCtx: Context, ownCtx: Context): Context => {
+			const signals = [callerCtx.abortSignal, ownCtx.abortSignal].filter((s): s is AbortSignal => s !== undefined);
+			if (signals.length === 0) return callerCtx;
+			return withAbortSignal(signals.length === 1 ? signals[0]! : AbortSignal.any(signals), callerCtx);
+		};
 
 		// Safety net for Guarantee 6: zero storage reads on never-moved sessions.
 		self.contribute(HarnessPlugins, [
@@ -176,7 +194,7 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 							const open = harnesses.value;
 							if (open === undefined || !open.hasMainDoc()) return undefined;
 							const main = await api.snapshot(MainDoc, ctx);
-							if (main === undefined || main.leaving.length === 0) return undefined;
+							if (main === undefined || main.main === null || main.leaving.length === 0) return undefined;
 							const live = await api.snapshot(LiveDoc, api.conversationId, ctx);
 							if (live?.run === undefined) return undefined;
 							const key = conversationKey(api.conversationId);
@@ -199,7 +217,7 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 					await open.ready(ctx);
 					if (open.closing || harnesses.value !== open) return;
 					const main = await open.durable.snapshot(MainDoc, ctx);
-					if (main === undefined || main.leaving.length === 0) return;
+					if (main === undefined || main.main === null || main.leaving.length === 0) return;
 					for (const left of main.leaving) if (left.mode === "stop") await stopLeftRun(open, left, ctx);
 					await open.durable.commit(async (tx) => pruneStaleLeaving(tx, await tx.doc(MainDoc)), ctx);
 				})
@@ -210,13 +228,14 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 
 		self.onLive(async (ctx) => {
 			facetCtx = ctx;
+			liveReady.resolve(ctx);
 			const watch = await harnesses.watch(ctx);
 			try {
 				recoverFor(harnesses.value, ctx);
 				watch.start(async () => recoverFor(harnesses.value, ctx));
 				await untilAborted(ctx);
 			} finally {
-				facetCtx = undefined;
+				facetRetired = true;
 				await watch.stop();
 			}
 		});
@@ -231,26 +250,30 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 		const isEnded = (open: OpenHarness): boolean => open.closing || settings.value?.ended === true;
 
 		self.contribute(MainLine, {
-			move: (request, ctx) =>
-				queue.enqueue(ctx, async (handoff) => {
-					const open = (await until(harnesses, (v) => v !== undefined, ctx))!;
+			move: async (request, ctx) => {
+				if (facetRetired) requireFacet();
+				const ownCtx = facetCtx ?? (await awaitWithContext(liveReady.promise, ctx));
+				const workCtx = preCommitCtx(ctx, ownCtx);
+				return queue.enqueue(workCtx, ownCtx, async (handoff) => {
+					requireFacet();
+					const open = (await until(harnesses, (v) => v !== undefined, workCtx))!;
 					if (isEnded(open)) return endedRefusal(open);
 
 					// Idempotency check before creating any fork or fresh line.
-					const done = await open.durable.snapshot(MainMoveDoneDoc, request.requestId, ctx);
+					const done = await open.durable.snapshot(MainMoveDoneDoc, request.requestId, workCtx);
 					if (done !== undefined) return { kind: "moved", conversation: done.to, from: done.from, replayed: true };
 
-					await open.ready(ctx);
-					ctx.abortSignal?.throwIfAborted();
+					await open.ready(workCtx);
+					workCtx.abortSignal?.throwIfAborted();
 					if (isEnded(open)) return endedRefusal(open);
 
-					const from = await open.main(ctx);
+					const from = await open.main(workCtx);
 					if (request.from !== undefined && request.from !== from) {
 						return { kind: "refused", reason: "main_changed", main: from };
 					}
 					if (request.onRunning.kind !== "stop") {
 						const reason = checkRunningLive(
-							await open.durable.snapshot(LiveDoc, conversationId(from), ctx),
+							await open.durable.snapshot(LiveDoc, conversationId(from), workCtx),
 							request.onRunning,
 						);
 						if (reason !== undefined) return { kind: "refused", reason, main: from };
@@ -260,26 +283,28 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 						request.input === undefined
 							? undefined
 							: await prepareInput(open, runtime.value.session, from, request, ctx);
-					ctx.abortSignal?.throwIfAborted();
+					workCtx.abortSignal?.throwIfAborted();
+					requireFacet();
 
 					// Step 1 ("Before"): validate or create the destination line (idle, empty, copying `from`'s agent).
-					const preparedTarget = await prepareTarget(open, from, request, ctx);
+					const preparedTarget = await prepareTarget(open, from, request, workCtx);
 					if (preparedTarget.kind !== "target") return preparedTarget;
 					const toKey = preparedTarget.key;
 
-					await primeChat(open, conversationId(from), ctx);
-					ctx.abortSignal?.throwIfAborted();
+					await primeChat(open, conversationId(from), workCtx);
+					workCtx.abortSignal?.throwIfAborted();
+					const commitCtx = requireFacet();
 
 					// Steps 2 & 3: commit + post-commit stop keep the queue slot until settled even if caller cancels.
-					const ownCtx = facetCtx ?? ctx;
 					return handoff(async () => {
-						const committed = await commitMove(open, from, toKey, request, prepared, ownCtx);
+						const committed = await commitMove(open, settings, from, toKey, request, prepared, commitCtx);
 						if (committed.kind !== "moved") return committed;
 						open.durable.resume();
-						if (committed.stop !== undefined) await stopLeftRun(open, committed.stop, ownCtx);
+						if (committed.stop !== undefined) await stopLeftRun(open, committed.stop, commitCtx);
 						return { kind: "moved", conversation: committed.conversation, from: committed.from, replayed: false };
 					});
-				}),
+				});
+			},
 		});
 	});
 }
@@ -331,7 +356,8 @@ async function prepareTarget(
 /** Single atomic Durable commit: preconditions, agent copy, `transferInbox`, chat transfer, `MainDoc`, and `MainMoveDoneDoc`. */
 async function commitMove(
 	open: OpenHarness,
-	initialFrom: ConversationKey,
+	settings: RegistryValue<SessionSettings | undefined | null>,
+	preparedFrom: ConversationKey,
 	to: ConversationKey,
 	request: MoveMainRequest,
 	prepared: PreparedInput | undefined,
@@ -349,12 +375,19 @@ async function commitMove(
 	return open.durable.commit(async (tx) => {
 		// Table read before any table write: verify destination exists and is ownerless.
 		const targetRecord = await tx.conversation(toId);
-		const existingMain = open.hasMainDoc() ? await tx.doc(MainDoc) : undefined;
-		const from = existingMain?.main ?? initialFrom;
+		const rawMain = open.hasMainDoc() ? await tx.doc(MainDoc) : undefined;
+		const liveSettings = settings.value;
+		const currentMain = rawMain?.main ?? (liveSettings?.known === true ? liveSettings.main : preparedFrom);
+		if (open.closing || liveSettings?.ended === true) {
+			return { kind: "refused", reason: "ended", main: currentMain };
+		}
+		// Never commit from a different line than the one input and chat were prepared on (even if `request.from` was omitted).
+		if (currentMain !== preparedFrom) {
+			return { kind: "refused", reason: "main_changed", main: currentMain };
+		}
+		const from = preparedFrom;
 		const fromId = conversationId(from);
 
-		if (request.from !== undefined && request.from !== from)
-			return { kind: "refused", reason: "main_changed", main: from };
 		if (targetRecord === undefined || targetRecord.owner !== undefined)
 			return { kind: "refused", reason: "invalid_target", main: from };
 		if (to === from) {
@@ -520,6 +553,7 @@ function moveQueue() {
 	return {
 		enqueue: async <T>(
 			ctx: Context,
+			ownCtx: Context,
 			body: (handoff: (work: () => Promise<T>) => Promise<T>) => Promise<T>,
 		): Promise<T> => {
 			const release = await acquire(ctx);
@@ -530,7 +564,9 @@ function moveQueue() {
 					handedOff = true;
 					const running = work();
 					running.finally(release).catch((error: unknown) => {
-						if (ctx.abortSignal?.aborted === true) reportError("sessions: a move", error, ctx);
+						if (ctx.abortSignal?.aborted === true && ownCtx.abortSignal?.aborted !== true) {
+							reportError("sessions: a move", error, ctx);
+						}
 					});
 					return awaitWithContext(running, ctx);
 				});
