@@ -228,11 +228,13 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 				open.localMain.value ?? (settings.value?.known === true ? settings.value.main : ("1" as ConversationKey)),
 		});
 
+		const isEnded = (open: OpenHarness): boolean => open.closing || settings.value?.ended === true;
+
 		self.contribute(MainLine, {
 			move: (request, ctx) =>
 				queue.enqueue(ctx, async (handoff) => {
 					const open = (await until(harnesses, (v) => v !== undefined, ctx))!;
-					if (open.closing || settings.value?.ended === true) return endedRefusal(open);
+					if (isEnded(open)) return endedRefusal(open);
 
 					// Idempotency check before creating any fork or fresh line.
 					const done = await open.durable.snapshot(MainMoveDoneDoc, request.requestId, ctx);
@@ -240,7 +242,7 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 
 					await open.ready(ctx);
 					ctx.abortSignal?.throwIfAborted();
-					if (open.closing || settings.value?.ended === true) return endedRefusal(open);
+					if (isEnded(open)) return endedRefusal(open);
 
 					const from = await open.main(ctx);
 					if (request.from !== undefined && request.from !== from) {
@@ -290,16 +292,17 @@ async function prepareTarget(
 	ctx: Context,
 ): Promise<{ readonly kind: "target"; readonly key: ConversationKey } | MoveMainResult> {
 	if (request.to.kind === "existing") {
-		const record = await open.durable.commit((tx) => tx.conversation(conversationId(request.to.conversation)), ctx);
+		const targetKey = request.to.conversation;
+		const record = await open.durable.commit((tx) => tx.conversation(conversationId(targetKey)), ctx);
 		if (record === undefined || record.owner !== undefined) {
 			return { kind: "refused", reason: "invalid_target", main: from };
 		}
-		if (request.to.conversation === from) {
+		if (targetKey === from) {
 			return request.input !== undefined
 				? { kind: "refused", reason: "invalid_target", main: from }
 				: { kind: "moved", conversation: from, from, replayed: false };
 		}
-		return { kind: "target", key: request.to.conversation };
+		return { kind: "target", key: targetKey };
 	}
 	const snap = await open.durable.snapshot(AgentDoc, conversationId(from), ctx);
 	const agent = {

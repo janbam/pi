@@ -29,7 +29,6 @@ export const MainDoc = defineDoc<MainState>({
 	kind: harnessPlugin.id("main"),
 	version: 1,
 	scope: "session",
-	history: "latest",
 	initial: () => ({ main: "1" as ConversationKey, past: [], follows: {}, leaving: [] }),
 	checkpointWhen: () => true,
 });

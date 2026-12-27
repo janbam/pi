@@ -56,6 +56,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import {
 	HarnessPlugins,
+	type KnownSettings,
 	SessionHarness,
 	SessionSettings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -1207,7 +1208,7 @@ describe("reports, the edges", () => {
 			await open.ready(context);
 			const branch = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
 			const mover = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
-			const withMover = {
+			const withMover: KnownSettings = {
 				...SETTINGS,
 				conversations: new Map([[conversationKey(mover.id), { name: "mover" }]]),
 			};
@@ -1906,7 +1907,6 @@ describe("the archive follower", () => {
 		const model = heldAnswer("done");
 		try {
 			const open = await world.harness(context);
-			moving.bind(open.durable);
 			await open.ready(context);
 			const durable = open.durable;
 			// An ownerless conversation: the follower decides from the settings map alone, no spawn needed.
@@ -1950,7 +1950,6 @@ describe("the archive follower", () => {
 		const last = heldAnswer("last");
 		try {
 			const open = await world.harness(context);
-			moving.bind(open.durable);
 			await open.ready(context);
 			const durable = open.durable;
 			const make = () => durable.createConversation({ ownership: { kind: "ownerless" } }, context);
@@ -2080,7 +2079,6 @@ describe("the archive follower", () => {
 		const second = heldAnswer("second");
 		try {
 			const open = await world.harness(context);
-			moving.bind(open.durable);
 			await open.ready(context);
 			const durable = open.durable;
 			const a = await durable.createConversation({ ownership: { kind: "ownerless" } }, context);
@@ -2123,7 +2121,6 @@ describe("the archive follower", () => {
 		const model = heldAnswer("done");
 		try {
 			const open = await world.harness(context);
-			moving.bind(open.durable);
 			await open.ready(context);
 			const other = await open.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
 			FAUX.setResponses([model.respond]);

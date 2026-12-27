@@ -1102,12 +1102,8 @@ describe("guarantee 4: crash atomicity, idempotency, and server away", () => {
 		const mover = await moverOf(worker);
 		await assert.rejects(() =>
 			worker.host.root(
-				(ctx) =>
-					mover.move(
-						{ requestId: "g4c-pre", to: { kind: "fresh" }, onRunning: { kind: "stop" } },
-						withAbortSignal(preAbort.signal, ctx),
-					),
-				context,
+				(ctx) => mover.move({ requestId: "g4c-pre", to: { kind: "fresh" }, onRunning: { kind: "stop" } }, ctx),
+				withAbortSignal(preAbort.signal, context),
 			),
 		);
 		assert.equal(await workerMain(worker), ROOT_CONVERSATION);
@@ -1287,12 +1283,8 @@ describe("guarantee 5: concurrency, queue ownership, and caller cancellation", (
 		const mover = await moverOf(worker);
 		const cancel1 = new AbortController();
 		const move1 = worker.host.root(
-			(ctx) =>
-				mover.move(
-					{ requestId: "g5c-m1", to: { kind: "fresh" }, onRunning: { kind: "stop" } },
-					withAbortSignal(cancel1.signal, ctx),
-				),
-			context,
+			(ctx) => mover.move({ requestId: "g5c-m1", to: { kind: "fresh" }, onRunning: { kind: "stop" } }, ctx),
+			withAbortSignal(cancel1.signal, context),
 		);
 		await stopEntered.promise;
 
@@ -1498,7 +1490,7 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 			id: "r2-elev-2",
 			text: "new elevation on C",
 			place: "Pi",
-			why: "revoked" as const,
+			why: "taken-back" as const,
 		};
 		const d3 = await placeRequestDelivery(open, elevNew, () => false, context);
 		assert.equal(d3.kind, "delivered");
