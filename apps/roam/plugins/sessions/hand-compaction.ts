@@ -13,6 +13,7 @@
 
 import {
 	awaitWithContext,
+	BACKGROUND_CONTEXT,
 	type Context,
 	invalid,
 	type RegistryValue,
@@ -38,20 +39,38 @@ export function handRequests() {
 		const prior = active.get(key);
 		if (prior) return (await awaitWithContext(prior, ctx)) === "pass" ? "pass" : "pending";
 
-		// If a plugin disappears during delivery, cancel its work and release even a caller of a stuck handler.
-		const turn = withCancel(ctx);
-		const retired = until(handlers, (value) => value !== handler, turn.context).then((): never => {
-			throw failed("The compaction handler was unloaded.");
-		});
-		const delivery = Promise.race([Promise.resolve().then(() => handler(request, turn.context)), retired]);
+		// The delivery belongs to no caller: each one, the first too, only waits for it, and it stays the one delivery of
+		// its conversation until it settles, so a caller who left never makes a request run twice.
+		const delivery = deliver(handlers, handler, request).finally(() => active.delete(key));
 		active.set(key, delivery);
-		try {
-			return await delivery;
-		} finally {
-			active.delete(key);
-			turn.cancel();
-		}
+		// Its failure may find every caller gone.
+		void delivery.catch(() => {});
+		return awaitWithContext(delivery, ctx);
 	};
+}
+
+/** How long a delivery may take, in milliseconds: a handler that never settles would hold its conversation for good. */
+const DELIVERY_MS = 60_000;
+
+/** Runs `handler` under a context of its own, ended only by the handler's unload or `DELIVERY_MS`; either fails it. */
+async function deliver(
+	handlers: RegistryValue<HandCompactor | undefined>,
+	handler: HandCompactor,
+	request: Parameters<HandCompactor>[0],
+): ReturnType<HandCompactor> {
+	const { context: own, cancel } = withCancel(BACKGROUND_CONTEXT);
+	const timer = setTimeout(() => cancel(failed("The compaction handler didn't answer in time.")), DELIVERY_MS);
+	void until(handlers, (value) => value !== handler, own).then(
+		() => cancel(failed("The compaction handler was unloaded.")),
+		cancel,
+	);
+	try {
+		// Also releases the callers of a handler that ignores its cancellation.
+		return await awaitWithContext(handler(request, own), own);
+	} finally {
+		clearTimeout(timer);
+		cancel();
+	}
 }
 
 /** Compacts `conversation` of `open` with `instructions`, answering once done; refused when it made no summary. */

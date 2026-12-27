@@ -356,17 +356,7 @@ export const AgentThingId = str<AgentThingId>();
 /** Durable's root conversation's key (its id is always 1): a new session's main conversation. */
 export const ROOT_MAIN = "1" as ConversationKey;
 
-/**
- * What every list shows of a session (target §9, "The session's row facts"), to anyone who sees its row: nothing a tick
- * guards. `run`: the main conversation's run kind; `reason`: a failure's or a stop's reason (never its detail, which
- * may quote the transcript); `busy`: the conversations with work in the foreground; `answeredAt`: the time of the
- * newest final answer (a `pi.assistant` entry with no tool call and words or thinking, the transcript's answer with
- * its foot; a step of a run never moves it) over the session's top-level conversations, 0 before the first, which
- * only moves forward and moves with each new final answer the worker reports: a person's read mark
- * (`pi.sessions.read-at`, the newest answer's time they saw) below it makes the session unread; `main`: the main
- * conversation's key, what the session's screen shows first, so a page holds its conversation without reading the
- * agent thing first.
- */
+/** `SessionSummary`'s fields, named apart so that its migration can name their type. */
 const SummarySchema = obj({
 	run: oneOf("idle", "busy", "failed", "stopped"),
 	reason: opt(str({ max: 200 })),
@@ -376,7 +366,18 @@ const SummarySchema = obj({
 	description: opt(str({ max: 200 })),
 });
 
-/** A session's list facts. Version 1 already fits: only the optional description is new. */
+/**
+ * What every list shows of a session (target §9, "The session's row facts"), to anyone who sees its row: nothing a tick
+ * guards. `run`: the main conversation's run kind; `reason`: a failure's or a stop's reason (never its detail, which
+ * may quote the transcript); `busy`: the conversations with work in the foreground; `answeredAt`: the time of the
+ * newest final answer (a `pi.assistant` entry with no tool call and words or thinking, the transcript's answer with
+ * its foot; a step of a run never moves it) over the session's top-level conversations, 0 before the first, which
+ * only moves forward and moves with each new final answer the worker reports: a person's read mark
+ * (`pi.sessions.read-at`, the newest answer's time they saw) below it makes the session unread; `main`: the main
+ * conversation's key, what the session's screen shows first, so a page holds its conversation without reading the
+ * agent thing first; `description`: what the session is about (`SessionDescription`), for everyone who sees the row.
+ * Version 1 already fits: only the optional description is new.
+ */
 export const SessionSummary = defineSummary({
 	version: 2,
 	schema: SummarySchema,

@@ -4,7 +4,10 @@ import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, InputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { sessionsPlugin } from "./plugin.ts";
 
-/** Answer after delivery, not after the agent finishes. Pass to Durable or report an earlier delivery still pending. */
+/**
+ * Answer after delivery, not after the agent finishes. Pass to Durable or report an earlier delivery still pending.
+ * `context` is the delivery's own, not a caller's: it ends when the handler is unloaded or after 60 s.
+ */
 export type HandCompactor = (
 	request: {
 		readonly conversation: ConversationKey;

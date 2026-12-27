@@ -75,10 +75,6 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 - Durable's `transferInbox` preserves submission ids, not their order: use queue order and update the conversation/request index when moving submissions. `markTaskAborted` signals on commit without waiting for a tool.
 - Match new folded rows in `findRevealTarget` and open them through `RevealOpener` or `RowView`'s `expand`.
 
-## Retired
-
-- #86, pinned semver and Vite: upstream has the same versions since 1.12.0.
-
 ## Session descriptions and conditional renames
 
 **Promises** Workspace.setName checks an optional was in the rename transaction. SessionDescription.set can replace only a matching automatic name. SessionSummary.description carries the text even when the name stays.
@@ -94,3 +90,7 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 **Used by** seatbelt.
 
 **At a merge** Keep the offer before Durable and the response in both the menu and slash command. AgentConversation v2 returns null for normal compaction.
+
+## Retired
+
+- #86, pinned semver and Vite: upstream has the same versions since 1.12.0.

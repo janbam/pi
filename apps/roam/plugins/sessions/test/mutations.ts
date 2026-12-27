@@ -863,8 +863,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1593: the stand-in is cleared once the first message named the session",
 		file: `${S}/store.ts`,
-		find: 'standIn: "", ...fields',
-		replace: "...fields",
+		find: '{ standIn: "", automaticName })',
+		replace: "{ automaticName })",
 		tests: OWN,
 		fails: "no more naming",
 	},

@@ -92,7 +92,7 @@ it("opens an old agent row without claiming its name or inventing a description"
 			assert.equal(row?.agentThing, agentThing);
 			assert.equal(row?.automaticName, undefined);
 			assert.equal(row?.description, undefined);
-			await agents.named({ agentThing, description: "Now described" }, context);
+			await agents.describe({ agentThing, description: "Now described" }, context);
 			assert.equal(
 				(await agents.agents.one.page({ agentThing }, 1, context)).items[0]?.description,
 				"Now described",

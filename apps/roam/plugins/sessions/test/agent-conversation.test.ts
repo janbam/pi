@@ -910,6 +910,32 @@ describe("a compaction asked by hand", () => {
 		await refused(ask(ann), "invalid", "nothingToCompact");
 	});
 
+	it("a delivery outlives the caller who started it: the next one shares it, and it runs once", async () => {
+		const gate = Promise.withResolvers<void>();
+		const contexts: Parameters<HandCompactor>[1][] = [];
+		await relay(async (_request, own) => {
+			contexts.push(own);
+			await gate.promise;
+			own.abortSignal?.throwIfAborted();
+			return "sent";
+		});
+		const handlers = await w.host.registry(HandCompaction, context);
+		const offer = handRequests();
+		const request: Parameters<HandCompactor>[0] = {
+			conversation: ROOT_CONVERSATION,
+			by: { kind: "person", person: ids.person("bob"), name: "Bob" },
+		};
+		const leaving = withCancel(context);
+		const first = offer(handlers, request, leaving.context);
+		leaving.cancel();
+		await assert.rejects(first);
+		// Asked only now: the delivery is still remembered, though the caller who made it is gone.
+		const second = offer(handlers, request, context);
+		gate.resolve();
+		assert.equal(await second, "pending");
+		assert.equal(contexts.length, 1, "delivered once");
+	});
+
 	it("a failing or unloaded responder never holds the next request", async () => {
 		const bob = await s.n.person("Bob");
 		await s.n.role(session, agent, { kind: "person", person: bob.person }, "editor");
