@@ -132,6 +132,8 @@ type Followed = { readonly seen: Seen; readonly detach: () => void };
 
 /** What the server last applied (the comparison base of a changes report). */
 type Applied = {
+	/** Worker-owned `MainDoc.main` when present (`undefined` on never-moved sessions, so reports never touch `main`). */
+	readonly main: ConversationKey | undefined;
 	readonly run: RunState;
 	readonly busy: number;
 	readonly conversations: ReadonlyMap<ConversationKey, ConversationInfo>;
@@ -188,6 +190,7 @@ export class Reporter {
 		if (harness === undefined) return;
 		this.#watch(harness, harness.deadline, "the deadline");
 		this.#watch(harness, harness.active, "whether a task can run");
+		if (harness.localMain !== undefined) this.#watch(harness, harness.localMain, "the main conversation");
 		this.sync();
 	}
 
@@ -454,7 +457,8 @@ export class Reporter {
 		// The main conversation is followed once the settings are known; its attachment failed: nothing to say of it.
 		if (run === undefined) return undefined;
 		const wakeAt = harness.deadline.value.wakeAt ?? null;
-		return { run, busy, conversations, lastMessageAt, answeredAt, wakeAt, active: harness.active.value };
+		const main = harness.localMain?.value;
+		return { main, run, busy, conversations, lastMessageAt, answeredAt, wakeAt, active: harness.active.value };
 	}
 
 	/**
@@ -528,6 +532,7 @@ export class Reporter {
 			return {
 				kind: "whole",
 				seq: ++this.#seq,
+				...(now.main === undefined ? {} : { main: now.main }),
 				run: now.run,
 				busy: now.busy,
 				conversations: [...now.conversations.values()],
@@ -545,6 +550,7 @@ export class Reporter {
 		const ended = [...applied.conversations.keys()].filter((key) => !now.conversations.has(key));
 		const report = {
 			kind: "changes" as const,
+			...(now.main === undefined || applied.main === now.main ? {} : { main: now.main }),
 			...(sameRun(applied.run, now.run) ? {} : { run: now.run }),
 			...(applied.busy === now.busy ? {} : { busy: now.busy }),
 			...(changed.length === 0 ? {} : { conversations: changed }),

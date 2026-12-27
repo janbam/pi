@@ -60,6 +60,7 @@ import {
 	Agents,
 	type Choice,
 	Conversations,
+	MainOwned,
 	machineOf,
 	NO_MACHINE,
 	NO_PROVIDER,
@@ -265,6 +266,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		const settings = self.table(Settings);
 		const conversations = self.table(Conversations);
 		const recent = self.table(Recent);
+		const mainOwned = self.table(MainOwned);
 		const runtime = self.registry(ServerRuntime);
 		const sessionRemoved = self.registry(SessionRemoved);
 		/** Runs `change` over agent thing `agentThing`'s row while it is there (it went: nothing written). */
@@ -442,6 +444,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					// The keys' prefix: one statement each.
 					tx.deleteWhere(settings, (r) => eq(r.agentThing, agentThing));
 					tx.deleteWhere(conversations, (r) => eq(r.agentThing, agentThing));
+					tx.delete(mainOwned, { agentThing });
 					return null;
 				}, ctx);
 			},
@@ -480,6 +483,12 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				onRow(
 					agentThing,
 					async (tx, row) => {
+						// Once the worker's `MainDoc` owns `main`, plain `setMain` would be undone by the next report.
+						if ((await tx.get(mainOwned, { agentThing })) !== undefined)
+							throw invalid(
+								"args",
+								"sessions: main conversation is owned by the worker; move it through MainLine",
+							);
 						// Main is a top-level conversation: a subagent (task-owned, reporting to main) never is.
 						if ((await tx.get(settings, { agentThing, conversation }))?.name)
 							throw invalid("args", `sessions: conversation ${conversation} is a subagent: it can't be main`, {
@@ -710,6 +719,37 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		 */
 		async function apply(tx: Tx, row: AgentLine, incarnation: string, report: Report): Promise<void> {
 			const { agentThing } = row;
+			let effectiveRow = row;
+			let mainPatch: Partial<AgentLine> = {};
+			// Worker-owned main (`MainDoc`): record ownership and copy the left line's choices onto the new main,
+			// preserving any choice already explicitly set on the new line before this report arrived.
+			if (report.main !== undefined) {
+				tx.put(mainOwned, { agentThing });
+				const nextMain = report.main;
+				const targetRow = await tx.get(settings, { agentThing, conversation: nextMain });
+				if (nextMain !== row.main && !targetRow?.name) {
+					const left = await tx.get(settings, { agentThing, conversation: row.main });
+					const session = row.model === null ? UNSET : ({ kind: "set", value: row.model } as const);
+					const model =
+						targetRow?.model.kind === "set" ? targetRow.model : left?.model.kind === "set" ? left.model : session;
+					const location = targetRow?.location.kind === "set" ? targetRow.location : (left?.location ?? UNSET);
+					const compaction =
+						targetRow?.compaction.kind === "set" ? targetRow.compaction : (left?.compaction ?? UNSET);
+					effectiveRow = { ...row, main: nextMain };
+					await choose(tx, effectiveRow, nextMain, { model, location, compaction });
+					if ((await tx.get(conversations, { agentThing, conversation: nextMain })) === undefined)
+						tx.put(conversations, unreported(agentThing, nextMain, MAIN_NAME, 0));
+					mainPatch = {
+						main: nextMain,
+						...(targetRow?.model.kind === "set"
+							? { model: targetRow.model.value, provider: providerOf(targetRow.model.value) }
+							: {}),
+						...(targetRow?.location.kind === "set"
+							? { location: targetRow.location.value, machine: machineOf(targetRow.location.value) }
+							: {}),
+					};
+				}
+			}
 			// The rows there are: a whole report reads them all (it removes those it doesn't name); a change names only
 			// conversations listed already (the main one, a registered subagent: their rows come first).
 			const listed = new Set<ConversationKey>();
@@ -720,9 +760,9 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					query(Conversations).where((r) => eq(r.agentThing, agentThing)),
 				)) {
 					if (kept.has(old.conversation)) listed.add(old.conversation);
-					else await ended(tx, row, old.conversation);
+					else await ended(tx, effectiveRow, old.conversation);
 				}
-			} else for (const conversation of report.ended ?? []) await ended(tx, row, conversation);
+			} else for (const conversation of report.ended ?? []) await ended(tx, effectiveRow, conversation);
 			// What the worker observed; whether a conversation is archived is `archive`'s alone, never written here.
 			for (const { conversation, ...observed } of report.conversations ?? []) {
 				// A row not there yet is the main conversation's first, or one the registry doesn't name (removed at the
@@ -739,6 +779,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				agents,
 				{ agentThing },
 				{
+					...mainPatch,
 					incarnation,
 					seq: report.seq,
 					run: report.run ?? row.run,

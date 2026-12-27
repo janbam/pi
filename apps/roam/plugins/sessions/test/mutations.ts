@@ -549,8 +549,8 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "chat mode: the chat a send passed on to the agent is heard",
-		file: `${S}/agent-conversation.ts`,
-		find: "if (chat !== undefined) await markHeard(opened, chat.upTo, ctx);",
+		file: `${S}/chat.ts`,
+		find: "\tdoc.heard = newest.seq;\n\tdoc.items.splice(0, doc.items.length);",
 		replace: "",
 		tests: [`${S}/test/agent-conversation.test.ts`],
 		fails: "the chat passed on once",

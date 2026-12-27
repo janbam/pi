@@ -11,10 +11,8 @@
 // worker started after the restore opens Durable again and resumes where it was.
 
 import {
-	AssistantEntry,
 	awaitWithContext,
 	BACKGROUND_CONTEXT,
-	CompactionEntry,
 	type Context,
 	epochNow,
 	epochPlus,
@@ -22,13 +20,9 @@ import {
 	invalid,
 	type PiRoamPrincipal,
 	type RegistryValue,
-	ResetEntry,
 	reportError,
 	type StoreSelf,
-	SystemEntry,
 	ThingKindsView,
-	ToolResultEntry,
-	UserEntry,
 	until,
 	withAbortSignal,
 	withCancel,
@@ -51,7 +45,7 @@ import {
 import { AgentParts, type Owners, type Plugins, type Tables } from "./agent-parts.ts";
 import { sessionCodemode, workerSandbox } from "./codemode.ts";
 import { type CodemodeChoice, codemodeIn } from "./codemode-choice.ts";
-import { type ConversationKey, conversationId, type ExpandedMention, INPUT_ENTRY, inputDraft } from "./contract.ts";
+import { type ConversationKey, conversationId, type ExpandedMention, inputDraft } from "./contract.ts";
 import {
 	type Deadline,
 	HarnessPlugins,
@@ -65,15 +59,17 @@ import {
 } from "./contract.worker.ts";
 import { effectsOf } from "./effects.ts";
 import { follow } from "./follow.ts";
+import { MainDoc, type MainState } from "./main-doc.ts";
 import { messages } from "./messages.ts";
 import { AppliedHolding, LOADING_MS } from "./pair.ts";
+import { mainNow as mainKeyNow, placeOnLine } from "./place.ts";
 import { harnessPlugin } from "./plugin.ts";
 import { REPLIES } from "./reply.ts";
 import { SENDERS } from "./senders.ts";
 import { ConversationSettings, locationsOf } from "./settings.ts";
 import { InterfaceHarnessParts, ThingHarnessParts } from "./thing-harness.ts";
 import { KindTools } from "./thing-tools.ts";
-import { mainMoved, refuseUnshown } from "./unshown.ts";
+import { RESERVED_ENTRY_KINDS } from "./unshown.ts";
 import { Wakeups } from "./wakeups.ts";
 
 /**
@@ -100,6 +96,13 @@ type Opened = {
 	readonly parts: AgentParts;
 	readonly applied: AppliedHolding;
 	readonly settings: ConversationSettings;
+	/** In-memory cache of `MainDoc`, seeded once at open and kept current via `observeCommits`. */
+	readonly mainTracker: {
+		has(): boolean;
+		mark(): void;
+		state(): Readonly<MainState> | undefined;
+		detach(): void;
+	};
 	/** Aborts the harness's own context (`again`'s watches, effects, held objects). */
 	readonly cancel: () => void;
 };
@@ -125,6 +128,8 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	const changes = self.writable(0);
 	const changed = (): void => changes.set(changes.value + 1);
 	const deadline = self.writable<Deadline>({ wakeAt: undefined });
+	/** Worker-owned main conversation (`undefined` until a move writes `MainDoc`). */
+	const localMain = self.writable<ConversationKey | undefined>(undefined);
 	/** Where each conversation works now, as the settings want it. */
 	const locations = self.derive([settings], ([now]) => locationsOf(now));
 	const wakeups = new Wakeups(active, deadline, () => opened.value.durable.resume());
@@ -150,7 +155,8 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	 * held objects. Under no caller's context: the close is owed whole, whoever started it and whoever stopped waiting
 	 * for it.
 	 */
-	const shut = async ({ durable, parts, applied, cancel }: Opened): Promise<void> => {
+	const shut = async ({ durable, parts, applied, mainTracker, cancel }: Opened): Promise<void> => {
+		mainTracker.detach();
 		applied.close();
 		wakeups.close();
 		parts.close();
@@ -190,6 +196,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 						paired: () => apply(),
 						owners: (value) => owners.set(value),
 						codemode: () => codemodeIn(chosen),
+						onMain: (value) => localMain.set(value),
 					},
 					opening,
 				);
@@ -308,22 +315,30 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	self.on(ended, ({ value: now }) => {
 		if (now) runtime.value.end();
 	});
-	/**
-	 * The main conversation the settings name, once they are known; refused where there are none (no session here, so
-	 * no main conversation to send to).
-	 */
-	const mainNow = async (context: Context): Promise<ConversationKey> => {
-		const known = await until(settings, (value) => value !== undefined, context);
-		if (known === null || known === undefined)
-			throw invalid("args", "harness: no session's settings here: a send needs its conversation");
-		// Ended before any settings were known: no main conversation, and the work is over.
-		if (!known.known)
-			throw forbidden("harness: this session's work ended", { message: messages.message("workEnded") });
-		return known.main;
-	};
 	/** Refuses a send once the session's work ended. */
 	const refuseEnded = (): void => {
 		if (over()) throw forbidden("harness: this session's work ended", { message: messages.message("workEnded") });
+	};
+	const placeHost = {
+		get durable() {
+			return opened.value.durable;
+		},
+		get closing() {
+			return closing();
+		},
+		ready,
+		hasMainDoc: () => opened.value.mainTracker.has(),
+		mainState: () => opened.value.mainTracker.state(),
+		main: (context: Context) => mainKeyNow({ mainState: () => opened.value.mainTracker.state() }, settings, context),
+	};
+	const fitMentions = async (
+		conversation: ConversationKey,
+		mentions: readonly ExpandedMention[],
+		context: Context,
+	): Promise<readonly ExpandedMention[]> => {
+		const target = await opened.value.durable.conversation(conversationId(conversation), context);
+		if (target === undefined) return mentions;
+		return fittedImages(mentions, target, opened.value.parts, runtime.value.images, context);
 	};
 	const harness: OpenHarness = {
 		get durable() {
@@ -334,6 +349,9 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		},
 		deadline,
 		active,
+		localMain,
+		hasMainDoc: () => opened.value.mainTracker.has(),
+		markMainDoc: () => opened.value.mainTracker.mark(),
 		get objects() {
 			return opened.value.parts.objects;
 		},
@@ -341,57 +359,42 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		locations,
 		env: (location, context) => opened.value.parts.env(location, context),
 		ready,
-		submit: async (conversation, { text, requestId, author, whenBusy, mentions, entry, chat }, context) => {
-			if (entry !== undefined && RESERVED_KINDS.has(entry.kind))
+		main: (context) => placeHost.main(context),
+		place: (options, context) => placeOnLine(placeHost, settings, refuseEnded, options, context),
+		fitMentions,
+		submit: async (conversation, { text, requestId, author, whenBusy, mentions, entry, chat, takeChat }, context) => {
+			if (entry !== undefined && RESERVED_ENTRY_KINDS.has(entry.kind))
 				throw invalid("args", `harness: ${entry.kind} is an entry kind the transcript draws itself`);
 			// The send's one deadline: readiness and the mentions' expansion share the ready bound.
 			const deadline = epochPlus(epochNow(), READY_MS);
-			await ready(context);
-			refuseEnded();
-			// Whose choices are applied now: main may move while the mentions are read.
-			const now = settings.value;
-			let readyOn = now?.known === true ? now.main : undefined;
-			const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);
-			refuseEnded();
-			const { durable, parts } = opened.value;
-			for (;;) {
-				const key = conversation ?? (await mainNow(context));
-				// Main moved since the agents were ready: what is chosen for it is applied before anything runs on it.
-				if (conversation === undefined && key !== readyOn) {
-					await ready(context);
-					readyOn = key;
-				}
-				const target = await durable.conversation(conversationId(key), context);
-				if (target === undefined) throw invalid("args", `harness: no conversation ${key}`);
-				const placed = await fittedImages(expanded.mentions, target, parts, runtime.value.images, context);
-				// Again at the write: the work may have ended (its Durable closing) while the conversation was looked up; a
-				// send submitted before the end is frozen with the rest of the work.
-				refuseEnded();
-				const draft = inputDraft(author, expanded.text, placed, entry, chat);
-				// Which conversation is shown is asked in the commit that places the input (`unshown.ts`).
-				const id = await target.commit(async (tx) => {
-					if (conversation === undefined && mainMoved(settings.value, key)) return undefined;
-					await refuseUnshown(settings.value, tx, target.id, requestId);
-					return target.admit(tx, { ...draft, requestId, whenBusy });
-				}, context);
-				if (id !== undefined) return id;
-				// It named no conversation, so it follows main, which moved since it was looked up.
-			}
+			let expandedText = text;
+			let placed: readonly ExpandedMention[] = NO_MENTIONS;
+			return placeOnLine(
+				placeHost,
+				settings,
+				refuseEnded,
+				{
+					conversation,
+					requestId,
+					prepare: async (key, ctx) => {
+						const expanded =
+							mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, ctx, key);
+						expandedText = expanded.text;
+						placed = await fitMentions(key, expanded.mentions, ctx);
+						await takeChat?.prepare?.(key, ctx);
+					},
+					admit: async (tx, key, target) => {
+						const resolvedChat = takeChat === undefined ? chat : await takeChat.take(tx, key);
+						const draft = inputDraft(author, expandedText, placed, entry, resolvedChat);
+						return target.admit(tx, { ...draft, requestId, whenBusy });
+					},
+				},
+				context,
+			);
 		},
 	};
 	self.contribute(SessionHarness, harness);
 }
-
-/** Entry kinds no drawn input takes: Durable's own and the harness's input, which the transcript draws itself. */
-const RESERVED_KINDS: ReadonlySet<string> = new Set([
-	INPUT_ENTRY,
-	UserEntry.kind,
-	AssistantEntry.kind,
-	ToolResultEntry.kind,
-	CompactionEntry.kind,
-	ResetEntry.kind,
-	SystemEntry.kind,
-]);
 
 /**
  * `mentions` with each image of their expansions fitted to `target`'s model (Durable's `fitImages`, as a tool's result
@@ -447,6 +450,8 @@ type Sources = {
 	readonly owners: (owners: Owners) => void;
 	/** Code mode for the agents now, read at each use. */
 	readonly codemode: () => CodemodeChoice;
+	/** Told whenever `MainDoc.main` is loaded or changes (`undefined` on never-moved sessions). */
+	readonly onMain: (main: ConversationKey | undefined) => void;
 };
 
 /**
@@ -551,7 +556,35 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 		// The root conversation exists from the first open on: the transcript and the reporter follow it while it is
 		// main.
 		await durable.root(context);
-		return { durable, parts, applied, settings, cancel };
+		// One snapshot of `MainDoc` at open: never-moved sessions remember its absence and pay zero per-send reads.
+		let mainState: Readonly<MainState> | undefined = await durable.snapshot(MainDoc, context);
+		let hasMain = mainState !== undefined;
+		sources.onMain(mainState?.main);
+		const mainObservation = durable.observeCommits({
+			advance: ({ changes }) => {
+				for (const change of changes) {
+					if (
+						change.type === "document" &&
+						change.kind === "change" &&
+						change.record.kind === MainDoc.definition.kind
+					) {
+						mainState = change.value as Readonly<MainState>;
+						hasMain = true;
+						sources.onMain(mainState.main);
+					}
+				}
+			},
+			end: () => {},
+		});
+		const mainTracker = {
+			has: () => hasMain,
+			mark: () => {
+				hasMain = true;
+			},
+			state: () => mainState,
+			detach: () => mainObservation.detach(),
+		};
+		return { durable, parts, applied, settings, mainTracker, cancel };
 	} catch (error) {
 		await close();
 		throw error;

@@ -71,7 +71,7 @@ export function serveRequestDeliveries(host: FacetHost<PiRoamPrincipal>): void {
 
 /** Acknowledge the stored transcript entry, including when a previous call placed it and lost its reply. */
 export async function placeRequestDelivery(
-	open: Pick<OpenHarness, "durable" | "ready" | "closing">,
+	open: Pick<OpenHarness, "durable" | "ready" | "closing" | "place">,
 	delivery: SessionRequestDelivery,
 	archived: (key: ConversationKey) => boolean,
 	context: Context,
@@ -96,14 +96,15 @@ export async function placeRequestDelivery(
 		// conversation archived) takes nothing: gone.
 		return sent === "delivered" || sent === "duplicate" ? { kind: "delivered", entry: "" } : { kind: "gone" };
 	}
-	const conversation = await durable.conversation(id, context);
-	if (conversation === undefined) return { kind: "gone" };
 	// Keep the legacy `raised:` key distinct from `card:` so retries find the original submission.
 	const requestId = delivery.kind === "elevation" ? delivery.id : `${delivery.kind}:${delivery.request}`;
-	const putAway = () => archived(conversationKey(id));
 
+	let targetId = id;
 	let record: SubmissionRecord;
 	if (delivery.kind === "raised" || delivery.kind === "card") {
+		const conversation = await durable.conversation(id, context);
+		if (conversation === undefined) return { kind: "gone" };
+		const putAway = () => archived(conversationKey(id));
 		const draft = {
 			type: "write",
 			requestId,
@@ -114,13 +115,37 @@ export async function placeRequestDelivery(
 		record = await waitForPlacement(durable, conversation, admitted, putAway, context);
 	} else {
 		const { content, entry } = settlementNotice(delivery);
-		const admitted = await admitWhileLive(
-			conversation,
-			{ type: "input", requestId, whenBusy: "steer", onAbort: "keep", content, entry },
-			putAway,
-			context,
-		);
-		if (admitted === undefined) return { kind: "gone" };
+		const draft = {
+			type: "input" as const,
+			requestId,
+			whenBusy: "steer" as const,
+			onAbort: "keep" as const,
+			content,
+			entry,
+		};
+		let conversation: Conversation | undefined;
+		let admitted: SubmissionId | undefined;
+		if (delivery.kind === "elevation") {
+			const placed = await open.place(
+				{
+					conversation: delivery.conversation as ConversationKey,
+					requestId,
+					followMain: true,
+					admit: async (tx, key, target) => ({ submission: await target.admit(tx, draft), conversation: key }),
+					existing: (submission, key) => ({ submission, conversation: key }),
+				},
+				context,
+			);
+			targetId = conversationId(placed.conversation);
+			conversation = await durable.conversation(targetId, context);
+			admitted = placed.submission;
+		} else {
+			conversation = await durable.conversation(id, context);
+			if (conversation !== undefined)
+				admitted = await admitWhileLive(conversation, draft, () => archived(conversationKey(id)), context);
+		}
+		if (conversation === undefined || admitted === undefined) return { kind: "gone" };
+		const putAway = () => archived(conversationKey(targetId));
 		record = await waitForPlacement(durable, conversation, admitted, putAway, context);
 		if (record.entry === undefined && record.status === "unanswered" && record.reason === "run_failed") {
 			// The withdraw policy settled the steer before it could place. Leave its text for a later run.
@@ -141,10 +166,10 @@ export async function placeRequestDelivery(
 	if (record.entry === undefined) {
 		// Archive empties the kept queue too. An aborted queued input never reached the transcript.
 		if (record.status === "unanswered" && record.reason === "aborted") return { kind: "gone" };
-		if ((await durable.conversation(id, context)) === undefined) return { kind: "gone" };
+		if ((await durable.conversation(targetId, context)) === undefined) return { kind: "gone" };
 		throw new Error(`sessions: request delivery ${requestId} ended without an entry (${record.reason})`);
 	}
-	const ancestors = await conversationAncestors(durable, id, context);
+	const ancestors = await conversationAncestors(durable, targetId, context);
 	return { kind: "delivered", entry: String(record.entry), ...(ancestors.length > 0 && { ancestors }) };
 }
 

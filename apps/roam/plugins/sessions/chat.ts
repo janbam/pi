@@ -6,14 +6,20 @@
 //
 // What the agent hasn't heard is kept beside the entries (`ChatDoc`, written in the chat entry's own commit), so a
 // digest reads one document, never the transcript: a conversation's entries since its last input can be thousands of
-// tool calls. A digest is marked heard only after its input was submitted: a send that fails passes nothing on, and two
-// sends at once may both carry the same chat (said twice, never lost).
+// tool calls. Taking the digest and marking it heard happen atomically inside the admitting commit on the resolved
+// destination line, and conversations where nobody chatted never create an empty `ChatDoc`.
 
-import { type Context, checkValue, forbidden, type JsonValue, type SessionId } from "@earendil-works/pi-roam/v1";
-import type { ChatDigest, PlacedMention } from "@earendil-works/pi-roam/v1/harness";
+import { type Context, checkValue, type JsonValue, type SessionId } from "@earendil-works/pi-roam/v1";
+import type { ChatDigest, ConversationKey, PlacedMention } from "@earendil-works/pi-roam/v1/harness";
 import { PartyMention, type PartySubject } from "@earendil-works/pi-roam/v1/mentions";
-import { type Conversation, defineDoc } from "@earendil-works/pi-roam/v1/worker";
-import { type OpenHarness, refuseUnshown, type SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	type Conversation,
+	type ConversationId,
+	defineDoc,
+	type Harness,
+	type Tx,
+} from "@earendil-works/pi-roam/v1/worker";
+import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type ChatData, ChatEntry, type ChatMention } from "./contract.ts";
 import { sessionsPlugin } from "./plugin.ts";
 
@@ -37,6 +43,32 @@ export const ChatDoc = defineDoc<{ next: number; heard: number; items: Waiting[]
 	initial: () => ({ next: 1, heard: 0, items: [] }),
 	checkpointWhen: () => true,
 });
+
+/** Per-harness cache of whether a conversation has a `ChatDoc` on disk, avoiding empty doc creation on ordinary sends. */
+const knownChat = new WeakMap<Harness, Map<ConversationId, boolean>>();
+
+function chatMap(durable: Harness): Map<ConversationId, boolean> {
+	let map = knownChat.get(durable);
+	if (map === undefined) {
+		map = new Map();
+		knownChat.set(durable, map);
+	}
+	return map;
+}
+
+/** Marks `id` as having a `ChatDoc` synchronously before the writing commit finishes (group-commit safe). */
+function markHasChat(durable: Harness, id: ConversationId): void {
+	chatMap(durable).set(id, true);
+}
+
+/** Checks once per `(durable, id)` whether a `ChatDoc` exists on disk and caches the answer. */
+export async function primeChat(open: OpenHarness, id: ConversationId, context: Context): Promise<void> {
+	const map = chatMap(open.durable);
+	if (map.has(id)) return;
+	const doc = await open.durable.snapshot(ChatDoc, id, context);
+	// Only cache `false` if no concurrent `writeChat` / `transferChatInTx` set `true` while awaiting snapshot.
+	if (!map.has(id)) map.set(id, doc !== undefined);
+}
 
 /**
  * Whether `mentions` name the session `session`'s own agent (the people-and-agents type's `{ kind: "agent" }`): such a
@@ -67,35 +99,60 @@ export function chatMentions(mentions: readonly PlacedMention[]): ChatMention[] 
 }
 
 /**
- * Writes `data` as a chat message in `conversation` (a display-only `ChatEntry`) and keeps it for the agent's next
- * digest, in one commit; a retry of `requestId` writes nothing again. Refused, as an input is, on a version of the
- * session `settings` don't show any more: the people it is for don't see it there.
+ * Writes `data` as a chat message on `conversation` (routed through `open.place`, so abandoned lines refuse and
+ * `follow` chains follow) and keeps it for the agent's next digest in one commit; a retry of `requestId` writes nothing
+ * again.
  */
 export async function writeChat(
 	open: OpenHarness,
-	conversation: Conversation,
+	conversation: ConversationKey,
 	data: ChatData,
 	requestId: string,
-	settings: { readonly value: SessionSettings | undefined | null },
 	context: Context,
 ): Promise<void> {
-	// Even a display-only write can resume Durable's scheduler.
-	await open.ready(context);
-	if (open.closing) throw forbidden("sessions: this session's work ended");
-	await conversation.commit(async (tx) => {
-		if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined) return;
-		await refuseUnshown(settings.value, tx, conversation.id, requestId);
-		await conversation.admit(tx, { type: "write", requestId, entry: { kind: ChatEntry.kind, data } });
-		const doc = await tx.doc(ChatDoc, conversation.id);
-		doc.items.push({ seq: doc.next, name: data.author.name, said: data.said });
-		doc.next++;
-		if (doc.items.length > MAX_DIGEST_MESSAGES) doc.items.splice(0, doc.items.length - MAX_DIGEST_MESSAGES);
-	}, context);
+	await open.place(
+		{
+			conversation,
+			requestId,
+			admit: async (tx, _key, target) => {
+				if ((await tx.submissionByRequest(target.id, requestId)) !== undefined) return null;
+				await target.admit(tx, { type: "write", requestId, entry: { kind: ChatEntry.kind, data } });
+				markHasChat(open.durable, target.id);
+				const doc = await tx.doc(ChatDoc, target.id);
+				doc.items.push({ seq: doc.next, name: data.author.name, said: data.said });
+				doc.next++;
+				if (doc.items.length > MAX_DIGEST_MESSAGES) doc.items.splice(0, doc.items.length - MAX_DIGEST_MESSAGES);
+				return null;
+			},
+			existing: () => null,
+		},
+		context,
+	);
 }
 
 /**
- * The digest of the chat conversation `conversation`'s agent hasn't heard (`undefined`: none), with the number of its
- * newest message, for `markHeard` once the input carrying it was submitted.
+ * Reads the digest of unheard chat on `conversation` (`undefined`: none) and marks it heard in the same admitting
+ * commit `tx`. Skips `tx.doc(ChatDoc)` when `primeChat` saw no `ChatDoc`, avoiding empty doc creation.
+ */
+export async function takeChatDigestInTx(
+	tx: Tx,
+	open: OpenHarness,
+	id: ConversationId,
+): Promise<ChatDigest | undefined> {
+	if (chatMap(open.durable).get(id) === false) return undefined;
+	const doc = await tx.doc(ChatDoc, id);
+	const newest = doc.items.at(-1);
+	if (newest === undefined) return undefined;
+	const dropped = doc.items[0]!.seq - doc.heard - 1;
+	const digest: ChatDigest = { text: digestText(doc.items, dropped), messages: doc.items.length };
+	doc.heard = newest.seq;
+	doc.items.splice(0, doc.items.length);
+	return digest;
+}
+
+/**
+ * Reads the digest of unheard chat on `conversation` (`undefined`: none) with its newest sequence number, for a
+ * person's `MoveInput` prepared before the move commit.
  */
 export async function chatDigest(
 	open: OpenHarness,
@@ -109,15 +166,36 @@ export async function chatDigest(
 	return { digest: { text: digestText(doc.items, dropped), messages: doc.items.length }, upTo: newest.seq };
 }
 
-/** Marks the chat messages up to number `upTo` heard by `conversation`'s agent: the next digest starts after them. */
-export async function markHeard(conversation: Conversation, upTo: number, context: Context): Promise<void> {
-	await conversation.commit(async (tx) => {
-		const doc = await tx.doc(ChatDoc, conversation.id);
-		if (upTo <= doc.heard) return;
-		doc.heard = upTo;
-		const kept = doc.items.findIndex((item) => item.seq > upTo);
-		doc.items.splice(0, kept < 0 ? doc.items.length : kept);
-	}, context);
+/**
+ * Transfers unheard chat messages from `fromId` to `toId` inside the move commit `tx` and marks them heard on `fromId`
+ * so returning to `fromId` never repeats them. Messages up to `alreadyHeardUpTo` (carried by a person's `MoveInput`)
+ * are marked heard on `fromId` without copying to `toId`.
+ */
+export async function transferChatInTx(
+	tx: Tx,
+	open: OpenHarness,
+	fromId: ConversationId,
+	toId: ConversationId,
+	alreadyHeardUpTo = 0,
+): Promise<void> {
+	if (fromId === toId || chatMap(open.durable).get(fromId) === false) return;
+	const fromChat = await tx.doc(ChatDoc, fromId);
+	if (fromChat.items.length === 0) return;
+	const newestSeq = fromChat.items.at(-1)!.seq;
+	const toMove = fromChat.items.filter((item) => item.seq > alreadyHeardUpTo);
+	if (toMove.length > 0) {
+		markHasChat(open.durable, toId);
+		const toChat = await tx.doc(ChatDoc, toId);
+		for (const item of toMove) {
+			toChat.items.push({ seq: toChat.next, name: item.name, said: item.said });
+			toChat.next++;
+		}
+		if (toChat.items.length > MAX_DIGEST_MESSAGES) {
+			toChat.items.splice(0, toChat.items.length - MAX_DIGEST_MESSAGES);
+		}
+	}
+	if (newestSeq > fromChat.heard) fromChat.heard = newestSeq;
+	fromChat.items.splice(0, fromChat.items.length);
 }
 
 /**
