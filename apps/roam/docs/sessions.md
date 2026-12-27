@@ -13,29 +13,27 @@ server and worker side.
 
 The plugin's API is its contract files: `SessionWorkspace`, `AgentKind`, `ReadAt`, `SessionSummary`,
 `AgentConversation`, `SessionControl` and `SessionSpend` come through `/v1/sessions`, `useMainConversation` and
-`useSessionAgent` through `/v1/web/sessions`, `modelOfferedCheck` through `/v1/server/sessions`, `placeOf`,
+`useSessionAgent` through `/v1/web/sessions`, `modelOfferedCheck` through `/v1/server/sessions`, `MainLine`, `placeOf`,
 `stopConversation` and `emptyQueue` through `/v1/worker/sessions`;
 `conversationKey` is the harness plugin's (`/v1/harness`).
 
-**The main conversation** is a choice on the agent thing (target §9, "Who is main"): A's `main`, written by the
-server (`setMain`, which publishes the session's summary with it), followed by the worker in `SessionSettings.main`,
-read by pages with `useMainConversation(session)` from the session's summary (`SessionSummary`'s `main`:
-the session's own hold, never a list and A; loading until it answers: draw the loading rows, never another
-conversation). Never compare a key with the root's
-to ask "is it main"; a "main only" check is the calling conversation's record (`topLevel`, `/v1/worker/harness`).
+### The main conversation
 
-`setMain` takes the model, the location and the compaction chosen for the conversation it leaves along, in the same
-write: they are the person's choice for the session, whichever version shows.
+A session can have several versions of its conversation. Only one is **main**. Read it on the page with `useMainConversation(session)` from the session's summary (show loading rows until it answers), on the server from the agent thing's `main`, and on the worker with `await open.main(ctx)` on the `OpenHarness`. The root need not be main. `topLevel` checks for a conversation without an owner (not a subagent), not which version is main.
 
-A move of main leaves a **version nobody is shown**, where a run would work out of everyone's sight. A person's message
-still named to it (a page that hasn't heard of the move, an old version open beside the transcript) is refused in the
-commit that would place it, a chat message too, and comes back into the draft, which is the session's whatever version
-shows. What names no conversation (server code's input) and what subagents tell the main agent follows main at that
-commit. `refuseUnshown` and `mainMoved` (`/v1/worker/harness`) say it for a plugin that places inputs through Durable
-itself. So whoever moves main waits until `SessionSettings.main` says so, then looks once for a run on the conversation
-left: none starts there later, but for the answer to a question asked there. Beside the transcript (a `~c/…/~entry/…`
-link) such a version is only to read. Only a version's first input goes through
-before it is main, so a new version can be started before it is shown.
+**Use `MainLine` or `setMain` in a session, never both.** For a new switch, edit or agent transition use the worker's `MainLine` registry (`/v1/worker/sessions`, [recipe](recipes.md#i-want-to-move-the-main-conversation-and-show-a-step)). It serializes moves. Once it changes main, the worker's Durable `MainDoc` decides. The server follows by report, publishes the summary and refuses further `setMain` calls. `SessionSettings.main` can lag behind the worker. In sessions using only `setMain`, the server still decides.
+
+Call `move({ requestId, from, to, onRunning, input, follow }, ctx)` from trusted worker code. Check who may switch or edit before calling: this is not a page permission check.
+
+- `to`: `{ kind: "existing", conversation }`, `{ kind: "fork", conversation, at }` (through entry `at`, inclusive), or `{ kind: "fresh" }` (no history). Only top-level lines qualify, including the source of a fork. The current line without `input` is a no-op. A new line is made before the move commit; an interruption can leave it unused.
+- `from` is optional. Give the main key the caller saw to refuse a stale move.
+- `onRunning` concerns the line being left. `{ kind: "refuse" }` leaves a running agent alone. `{ kind: "stop" }` marks its run aborted in the commit and returns without waiting: a tool ignoring its abort may still run. `{ kind: "terminate", taskId: api.taskId }` is only for the sole direct tool of that run, not a call inside code mode. Pass `from: conversationKey(api.conversationId)` and return `control: { terminate: true }` on success. An `afterTools` hook also ends the run if the tool throws.
+- Optional `input` goes before the transferred inputs. `{ kind: "person", parts }` uses the caller's identity, requires Send (also Stop for `stop`), expands mentions and includes unheard chat. `{ kind: "input", text, author, entry? }` is for plugin-authored input, optionally drawn as the plugin's entry. With no person input, unheard chat goes along for later. The first input's request id is `move:<requestId>`.
+- One commit changes main, copies model, thinking level and compaction from the old line, transfers queued inputs (not writes) and chat, records the move and handles the old run. The server carries the choices, including location, to the new main on report. Use `open.submit` or `open.place` to place work: they check the line in the admitting commit. Unnamed sends follow main. Late sends or chat to the old line are refused unless `follow: true` links it to main through an unbroken chain of moves. Leave `follow` out for a person's edit or switch. Subagent lines stay separate.
+
+Success is `{ kind: "moved", from, conversation, replayed }`. Use a unique `requestId` per operation in the session, scoped to the plugin and caller. Retry a lost reply with the same id, even after restart. A completed move returns its original result with `replayed: true`, without moving back, forking or sending again. Only the id is compared. Refusals aren't recorded.
+
+`{ kind: "refused", main, reason }` distinguishes `main_changed` (stale `from` or main changed during preparation), `working` (`refuse` found a run), `not_running` (`terminate` found none), `not_alone` (not the sole live tool with that task id), `invalid_target` (missing or owned conversation, missing fork entry, or input on a no-op), and `ended` (harness closing or session work ended). Permission, input and cancellation errors can reject the call instead.
 
 ### The session workspace
 
@@ -90,7 +88,7 @@ reaches a session through the agent to agent plugin (`pi.agent-to-agent`), whose
 - **A is served on the server** (`thingServer` over the plugin's own store). Reading it never starts a worker: a header
   shows the model and run state of dozens of sessions for free.
 - **Desired and observed stay apart.** `model`, `location`, `settings` (per conversation) are what people and agents
-  chose. `conversations` is what the worker reported. A report never writes a choice.
+  chose. `conversations` is what the worker reported. A report that moves main carries the choices over; activity alone never changes them.
 - **Whole lists:** `conversations`, `subagents`, `archivedSubagents` and `settings` are `listOf` members read whole
   (`self.list` without options), followed only while watched: a holder names them in its `read` (`useSessionAgent`'s),
   so its first answer carries them.
@@ -270,6 +268,10 @@ starts searching. The command is available across apps when a plugin supplies `T
 (`/v1/web/transcript`) through `Components`. Coding supplies the default. Search and the Inbox pass the session,
 conversation and committed entry IDs and render their own links with the returned URL. The worker's history
 search works independently of the page.
+
+To show a committed entry from a page control, call `useRevealEntry()` from `/v1/web/transcript` and pass the returned function the session, conversation and entry id. The main transcript takes the request once, now or when that conversation shows. The function returns a cancellation callback for a switch that failed while the request was waiting. It doesn't switch conversations. A missing entry or one without a row leaves the transcript in place.
+
+An entry can represent several steps. Its answer text wins, otherwise the first matching row and step. To select a particular call, pass its result entry id. Closed thoughts expand. Folded steps and context markers with text open as if pressed, in the session's side area or a phone sheet, only once the list reaches the row. A wide host without an area shows only the row. The row and step are marked briefly; a later press chooses its own scroll position.
 
 The optional `revealEntry` prop on `Transcript` uses the conversation's ordinary Read hold.
 `ConversationModel.reveal` confirms the ID on a descending page and gets context on an ascending page,

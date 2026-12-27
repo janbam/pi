@@ -2903,13 +2903,56 @@ function textOf(entry: EntryRecord | undefined): string | undefined {
 - Wait on `view`, which follows each commit; `entries` pages back from it.
 - The main conversation is the agent thing's `main`, published in the session's summary (`useMainConversation(session)`
   on a page reads it there); subagents' keys are in the agent thing's `conversations`.
-- On the page, `<Transcript>` and `SessionComposer` (`/v1/web/transcript`) draw and write it; don't build a transcript
-  of your own.
+- On the page, `<Transcript>` and `SessionComposer` (`/v1/web/transcript`) draw and write it. To switch versions or jump into a turn, see [Move the main conversation and show a step](#i-want-to-move-the-main-conversation-and-show-a-step).
 - The feed sends Durable's shapes as `unknown()`: type them with `ConversationView` and `EntryRecord` from
   `/v1/web` (an `import type` in a server test loads nothing).
 
 See: target [§9 "Reaching the worker"](target-api.md#reaching-the-worker),
 [§18](target-api.md#18-reusing-built-ins).
+
+### I want to move the main conversation and show a step
+
+An edit belongs on a new line. Don't send there first and then switch: another message could arrive in between. In the session worker, register the lookup once in your object's factory and use the live `MainLine` value at each call. Check the caller's right to edit the message first. Pass the entry **before** it on its line, or `undefined` if it was first.
+
+```ts
+import { type Ctx, type PiRoamPrincipal, type Self, until } from "@earendil-works/pi-roam/v1";
+import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
+import type { EntryId } from "@earendil-works/pi-roam/v1/worker";
+import { MainLine } from "@earendil-works/pi-roam/v1/worker/sessions";
+
+/** A person's edit, only if the main line they saw is still current. */
+export function edits(self: Self<PiRoamPrincipal>) {
+  const movers = self.registry(MainLine);
+  return async (from: ConversationKey, line: ConversationKey, before: EntryId | undefined,
+    parts: readonly SendPart[], requestId: string, ctx: Ctx<PiRoamPrincipal>) => {
+    const mover = (await until(movers, (value) => value !== undefined, ctx))!;
+    return mover.move({
+      requestId, from,
+      to: before === undefined ? { kind: "fresh" } : { kind: "fork", conversation: line, at: before },
+      input: { kind: "person", parts },
+      onRunning: { kind: "stop" },
+    }, ctx);
+  };
+}
+```
+
+For a switch, use `to: { kind: "existing", conversation }`, omit `input` and use `onRunning: { kind: "refuse" }`. On `refused`, show the reason. On `moved`, `conversation` is the destination. Use one plugin- and caller-scoped `requestId` per action; retry a lost reply with that same id. See [The main conversation](sessions.md#the-main-conversation) for all reasons, agent-initiated moves and `follow`. Do not also call `setMain`.
+
+On the page, ask for a step by its committed entry id (a call's result works too). This can precede a switch: the request waits for the main transcript. If the switch is refused, call the returned function to cancel the waiting request.
+
+```ts
+import type { SessionId } from "@earendil-works/pi-roam/v1";
+import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
+import { useRevealEntry } from "@earendil-works/pi-roam/v1/web/transcript";
+
+/** A press handler for a step of this line, even one folded inside a run. */
+export function useShowStep(session: SessionId, conversation: ConversationKey, entry: EntryRecord) {
+  const reveal = useRevealEntry();
+  return () => reveal(session, conversation, entry.id);
+}
+```
 
 ---
 

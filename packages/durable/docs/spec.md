@@ -790,6 +790,8 @@ interface Harness extends Session {
     context: Context,
     conversationId?: ConversationId,
   ): Promise<"aborted" | "already_placed" | "settled" | "not_found">;
+  transferInbox(tx: Tx, fromId: ConversationId, toId: ConversationId, options?: { readonly first?: InputSubmissionDraft }): Promise<void>;
+  markTaskAborted(tx: Tx, id: TaskId): Promise<"marked" | "terminal">;
   abortTask(id: TaskId, context: Context): Promise<"marked" | "terminal">;
   /** `tx.signal()` (section 5.7) in a commit of its own. */
   signal<T>(taskId: TaskId, token: SignalToken<T>, key: string, value: T, context: Context): Promise<SignalResult>;
@@ -1133,6 +1135,8 @@ settlement. `waitForTask()` observes
 the terminal receipt. Aborting an already terminal task returns `terminal`; an
 unknown ID rejects. Explicit task abort includes a background task. Cancelling a
 task or idle wait does not abort work.
+
+`markTaskAborted(tx, id)` stages the same abort decision inside the caller's commit. Call it before table writes or read `tx.task(id)` before those writes. The commit signals the active invocation; the caller does not wait for it to join or settle. A tool ignoring its signal may still be running.
 
 `signal(taskId, token, key, value)` delivers a value from outside to a live
 task, kept until a sleep on that key wakes on it, and resolves with the
@@ -3133,8 +3137,9 @@ type ConversationAbortResult = { readonly withdrawn: readonly WithdrawnInput[] }
 | view mount | `docs["pi.inbox"]` |
 | created | with every Harness conversation (section 2.2) |
 
-Items are in ID order. A queued input stores its content and its entry's kind
-and data; its entry gets the Harness clock's timestamp at placement.
+Items are in queue order (ID order until a transfer). A queued input stores its content and its entry's kind and data; its entry gets the Harness clock's timestamp at placement.
+
+`Harness.transferInbox(tx, fromId, toId, { first })` moves queued inputs, not writes, in the caller's transaction before table writes. The destination keeps its existing items, then gets the optional `first` input, then the transferred inputs in order. A moved submission keeps its ID, request ID, trace and notification; its conversation changes. A request ID already present at the destination wins, then `first`, then the earliest transferred input. A duplicate transferred submission settles `unanswered` with reason `moved`. If the destination is idle and has items, the transfer applies a final boundary and starts a run for selected inputs. The host calls `resume()` after commit.
 
 An input is placed as one entry whose `model` is the user message of its
 `content`: a `pi.user` entry, or, with `entry: { kind, data }`, an entry of that
@@ -3275,8 +3280,7 @@ item of that mode.
 | `postTools` | all | first/all by mode | none |
 | `final` | all | first/all by mode | first/all by mode |
 
-A boundary places its selected writes first, in ID order, and then its selected
-user items, in ID order. A user item queued before a reset or compaction summary
+A boundary places its selected writes first, in queue order, and then its selected user items, in queue order. A user item queued before a reset or compaction summary
 therefore lands after it and runs in the new context. Queued user items never
 become stale because of a head.
 

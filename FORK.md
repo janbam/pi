@@ -13,22 +13,22 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 **Promises**
 
 - `MessageActions` draws a plugin's actions beside each sent message, given the whole entry. `useRevealEntry` brings a message into view without an address.
-- No input starts a run on a version of the session nobody is shown: a person's goes back to their draft, everything else follows main.
-- Moving main takes the model, the location and the compaction along, in the same write.
+- With `setMain`, a late send to a version left behind goes back to the person's draft. The first input can start a new version before it shows.
+- `setMain` carries model, location and compaction in the same server write.
 - All versions of a session share one draft. One opened beside the transcript is only to read.
 
 **Used by** `janbam.sessiontree`.
 
 **At a merge**
 
-- New code that places an input in a conversation (`.admit(`, `.submit(`) follows main or asks `refuseUnshown`, inside the commit that places it.
+- Keep the `refuseUnshown` check for sessions using `setMain` in the commit that places an input.
 - New code that needs a draft's key takes it from `conversationDraft`, never from the conversation.
 - A new choice kept per conversation, as the model is, goes along in `setMain`.
 - `MessageFoot` is upstream's and something else: a line under any stored message, given its id and author. If upstream gives a place beside the bubble with the entry, move the plugin there and drop `MessageActions`.
 
 **Known gaps**
 
-- A question asked on a version left since is answered there, out of sight.
+- With `setMain`, a question asked on a version left since is answered there, out of sight.
 - Upstream's "Cost of this session" (`SessionSpend`) counts main and the subagents, not the versions left.
 
 ## A chat model for a plugin's own call (#88)
@@ -60,6 +60,20 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 **Used by** `janbam.cache`.
 
 **At a merge** It relies on a run's `phase` being `idle` once the conversation's run ended, and on every response starting warming anew. If upstream gives a way to stop warming per session, take that and move the plugin there.
+
+## Moving main on the worker and revealing a step
+
+**Promises**
+
+- `MainLine.move` switches, forks or starts fresh. One Durable commit changes main, carries choices, queued inputs and unheard chat, puts an optional input before the moved queue, records how the old run ends and remembers the result by request id. The server follows by report. Never mix `MainLine` and `setMain` in one session.
+- `useRevealEntry` also reaches folded steps. A step opens only when the list lands. Its mark belongs to that visit and never steers another run.
+
+**At a merge**
+
+- Place work through `OpenHarness.submit` or `place`. Late sends follow only explicit `follow` moves. Work from answers to questions follows worker-owned main; subagent work stays separate.
+- Keep `commitMove`, the harness's settings and the server's report handling in sync on every choice that moves. Keep the `afterTools` and restart guards on self-moving runs.
+- Durable's `transferInbox` preserves submission ids, not their order: use queue order and update the conversation/request index when moving submissions. `markTaskAborted` signals on commit without waiting for a tool.
+- Match new folded rows in `findRevealTarget` and open them through `RevealOpener` or `RowView`'s `expand`.
 
 ## Retired
 
