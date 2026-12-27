@@ -9,11 +9,10 @@ export type LeftRunKey =
 	| { readonly kind: "submission"; readonly id: SubmissionId }
 	| { readonly kind: "task"; readonly id: TaskId };
 
-/** One run on an abandoned line that must still end (`stop`: abort that run; `terminate`: `afterTools` net ends it). */
+/** One self-terminated run on an abandoned line (`onRunning: "terminate"`) whose `afterTools` net or restart abort must end it. */
 export type LeftRun = {
 	readonly conversation: ConversationKey;
 	readonly run: LeftRunKey;
-	readonly mode: "stop" | "terminate";
 };
 
 /** Session-wide main-line state stored in Durable once a session has moved via `MainLine` (`main: null` until moved). */

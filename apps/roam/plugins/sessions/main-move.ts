@@ -146,11 +146,13 @@ const TerminateLeftRun = defineTask<
 	version: 1,
 	initial: () => ({ phase: "end" }),
 	phases: {
-		end: (_task, runtime, ctx) =>
-			runtime.commit(
-				() => ({ status: "terminal", outcome: { status: "completed", result: { terminate: true } } }),
-				ctx,
-			),
+		end: (task, runtime, ctx) =>
+			runtime.commit(async (tx) => {
+				const doc = await tx.doc(MainDoc);
+				const at = doc.leaving.findIndex((e) => sameEntry(e, task.input));
+				if (at >= 0) doc.leaving.splice(at, 1);
+				return { status: "terminal", outcome: { status: "completed", result: { terminate: true } } };
+			}, ctx),
 	},
 	abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
 });
@@ -208,35 +210,13 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 			}),
 		]);
 
-		// On startup or reload of either plugin, finish stopping any `leaving` runs persisted in `MainDoc`.
-		const recoverFor = (open: OpenHarness | undefined, ctx: Context): void => {
-			if (open === undefined || open.closing || !open.hasMainDoc()) return;
-			void queue
-				.run(ctx, async () => {
-					if (open.closing || harnesses.value !== open) return;
-					await open.ready(ctx);
-					if (open.closing || harnesses.value !== open) return;
-					const main = await open.durable.snapshot(MainDoc, ctx);
-					if (main === undefined || main.main === null || main.leaving.length === 0) return;
-					for (const left of main.leaving) if (left.mode === "stop") await stopLeftRun(open, left, ctx);
-					await open.durable.commit(async (tx) => pruneStaleLeaving(tx, await tx.doc(MainDoc)), ctx);
-				})
-				.catch((error: unknown) => {
-					if (ctx.abortSignal?.aborted !== true) reportError("sessions: main-line recovery", error, ctx);
-				});
-		};
-
 		self.onLive(async (ctx) => {
 			facetCtx = ctx;
 			liveReady.resolve(ctx);
-			const watch = await harnesses.watch(ctx);
 			try {
-				recoverFor(harnesses.value, ctx);
-				watch.start(async () => recoverFor(harnesses.value, ctx));
 				await untilAborted(ctx);
 			} finally {
 				facetRetired = true;
-				await watch.stop();
 			}
 		});
 
@@ -295,12 +275,13 @@ export function serveMainLine(host: FacetHost<PiRoamPrincipal>): void {
 					workCtx.abortSignal?.throwIfAborted();
 					const commitCtx = requireFacet();
 
-					// Steps 2 & 3: commit + post-commit stop keep the queue slot until settled even if caller cancels.
+					// Steps 2 & 3: commit + waiting for any marked left run keep the queue slot until settled even if caller cancels.
 					return handoff(async () => {
 						const committed = await commitMove(open, settings, from, toKey, request, prepared, commitCtx);
 						if (committed.kind !== "moved") return committed;
 						open.durable.resume();
-						if (committed.stop !== undefined) await stopLeftRun(open, committed.stop, commitCtx);
+						if (committed.stopTaskId !== undefined)
+							await open.durable.waitForTask(committed.stopTaskId, commitCtx);
 						return { kind: "moved", conversation: committed.conversation, from: committed.from, replayed: false };
 					});
 				});
@@ -367,13 +348,13 @@ async function commitMove(
 			readonly kind: "moved";
 			readonly conversation: ConversationKey;
 			readonly from: ConversationKey;
-			readonly stop?: LeftRun;
+			readonly stopTaskId?: TaskId;
 	  }
 	| { readonly kind: "refused"; readonly reason: MoveRefusalReason; readonly main: ConversationKey }
 > {
 	const toId = conversationId(to);
 	return open.durable.commit(async (tx) => {
-		// Table read before any table write: verify destination exists and is ownerless.
+		// Table reads before any table write: verify destination exists and is ownerless, and read any task to abort.
 		const targetRecord = await tx.conversation(toId);
 		const rawMain = open.hasMainDoc() ? await tx.doc(MainDoc) : undefined;
 		const liveSettings = settings.value;
@@ -399,6 +380,9 @@ async function commitMove(
 		const fromLive = await tx.doc(LiveDoc, fromId);
 		const runProblem = checkRunningLive(fromLive, request.onRunning);
 		if (runProblem !== undefined) return { kind: "refused", reason: runProblem, main: from };
+		const stopTaskId =
+			fromLive.run !== undefined && request.onRunning.kind === "stop" ? fromLive.run.taskId : undefined;
+		if (stopTaskId !== undefined) await tx.task(stopTaskId);
 
 		// Copy `from`'s model, thinking level, and compaction onto `to` (pure doc write) before starting `to`'s run.
 		const fromAgent = await tx.doc(AgentDoc, fromId);
@@ -416,15 +400,17 @@ async function commitMove(
 		);
 		await transferChatInTx(tx, open, fromId, toId, prepared?.chatUpTo ?? 0);
 
-		let leftRun: LeftRun | undefined;
-		if (fromLive.run !== undefined && request.onRunning.kind !== "refuse") {
-			leftRun = { conversation: from, run: runKeyOf(fromLive.run), mode: request.onRunning.kind };
-			if (request.onRunning.kind === "stop") {
-				const stops = await tx.doc(StopsDoc, fromId);
-				stops.count++;
-				stops.run = leftRun.run;
-			}
+		// Mark the left run aborted inside this same commit so it can neither cross another boundary nor resume after crash.
+		if (stopTaskId !== undefined) {
+			await open.durable.markTaskAborted(tx, stopTaskId);
+			const stops = await tx.doc(StopsDoc, fromId);
+			stops.count++;
+			stops.run = runKeyOf(fromLive.run!);
 		}
+		const leftRun: LeftRun | undefined =
+			fromLive.run !== undefined && request.onRunning.kind === "terminate"
+				? { conversation: from, run: runKeyOf(fromLive.run) }
+				: undefined;
 
 		// Mark `MainDoc` present synchronously before staging it so concurrent commits gate on it under group commit.
 		open.markMainDoc();
@@ -438,25 +424,7 @@ async function commitMove(
 		if (leftRun !== undefined && !doc.leaving.some((e) => sameEntry(e, leftRun))) doc.leaving.push(leftRun);
 
 		await tx.doc(MainMoveDoneDoc, request.requestId, { from, to });
-		return { kind: "moved", conversation: to, from, ...(leftRun?.mode === "stop" ? { stop: leftRun } : {}) };
-	}, ctx);
-}
-
-/** Stops ONLY the exact run `left` on `left.conversation`, never a later run started there. */
-async function stopLeftRun(open: OpenHarness, left: LeftRun, ctx: Context): Promise<void> {
-	const id = conversationId(left.conversation);
-	for (;;) {
-		if (open.closing) return;
-		const live = await open.durable.snapshot(LiveDoc, id, ctx);
-		if (live?.run === undefined || !sameLeftRun(left.run, live.run)) break;
-		const taskId = live.run.taskId;
-		if ((await open.durable.abortTask(taskId, ctx)) === "marked") await open.durable.waitForTask(taskId, ctx);
-	}
-	if (open.closing) return;
-	await open.durable.commit(async (tx) => {
-		const doc = await tx.doc(MainDoc);
-		const at = doc.leaving.findIndex((e) => sameEntry(e, left));
-		if (at >= 0) doc.leaving.splice(at, 1);
+		return { kind: "moved", conversation: to, from, ...(stopTaskId === undefined ? {} : { stopTaskId }) };
 	}, ctx);
 }
 
@@ -572,14 +540,6 @@ function moveQueue() {
 				});
 			} finally {
 				if (!handedOff) release();
-			}
-		},
-		run: async (ctx: Context, work: () => Promise<void>): Promise<void> => {
-			const release = await acquire(ctx);
-			try {
-				await work();
-			} finally {
-				release();
 			}
 		},
 	};

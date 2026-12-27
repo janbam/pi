@@ -43,6 +43,7 @@ import type {
 	TaskRecord,
 	TaskRuntime,
 	TaskState,
+	Tx,
 	WakeReason,
 } from "../types.ts";
 import { agentHooks, DEFAULT_RESTART_LIMIT } from "./agent.ts";
@@ -640,6 +641,38 @@ export class TaskScheduler {
 	}
 
 	/**
+	 * Stage the abort mark for task `id` inside caller transaction `tx` (or orphan a blocked task with no live owned
+	 * work, as `abort()` does). Must precede table writes in `tx` unless `tx.task(id)` was already read.
+	 */
+	async markAbort(
+		tx: Tx,
+		id: TaskId,
+		keepRestart = false,
+	): Promise<{ readonly result: "marked" | "terminal"; readonly run?: Invocation }> {
+		if (!this.#session.ownsTransaction(tx)) throw new Error("The transaction belongs to another Session");
+		const txImpl = tx as Transaction;
+		const known = txImpl.knownTask(id);
+		const current = known !== undefined ? await known : await tx.task(id);
+		if (current === undefined) throw new Error(`Task ${id} does not exist`);
+		if (current.state.status === "terminal") return { result: "terminal" };
+		const invocation = this.#invocations.get(id);
+		// A restart-marked task has no run invocation; it only waits for its abort.
+		if (keepRestart && current.abortReason === "restart") return { result: "marked" };
+		if (invocation === undefined && current.state.status !== "completing") {
+			await this.#loadScopes(false);
+			const owns = await this.#region(() => this.#hasOwnedLive(id), this.#reloadScopes);
+			// Resolved once that decision stands, as it may run `migrate`.
+			const resolution = owns ? undefined : this.#resolve(current as RunnableTaskRecord, this.#registry.snapshot());
+			if (resolution?.kind === "blocked") {
+				await this.#terminate(txImpl, current, { status: "orphaned", reason: resolution.reason });
+				return { result: "marked" };
+			}
+		}
+		if (!current.abortRequested || current.abortReason !== undefined) txImpl.setTask(withAbortMark(current));
+		return { result: "marked", run: invocation?.mode === "run" ? invocation : undefined };
+	}
+
+	/**
 	 * Commit the abort mark, or settle a task that no registered definition can take as `orphaned` when nothing it owns
 	 * is live, then join the run invocation seen on the line; the commit listener signalled it. The abort invocation
 	 * starts once the task's ordinary owned work is gone. A `completing` task is only marked. A request replaces a
@@ -647,28 +680,7 @@ export class TaskScheduler {
 	 * as for an owner's own cleanup, such a task keeps its mark and waits on.
 	 */
 	async abort(id: TaskId, context: Context, keepRestart = false): Promise<"marked" | "terminal"> {
-		const marked = await this.#session.commitWith(async (tx) => {
-			const current = await tx.task(id);
-			if (current === undefined) throw new Error(`Task ${id} does not exist`);
-			if (current.state.status === "terminal") return { result: "terminal" as const };
-			const invocation = this.#invocations.get(id);
-			// A restart-marked task has no run invocation; it only waits for its abort.
-			if (keepRestart && current.abortReason === "restart") return { result: "marked" as const };
-			if (invocation === undefined && current.state.status !== "completing") {
-				await this.#loadScopes(false);
-				const owns = await this.#region(() => this.#hasOwnedLive(id), this.#reloadScopes);
-				// Resolved once that decision stands, as it may run `migrate`.
-				const resolution = owns
-					? undefined
-					: this.#resolve(current as RunnableTaskRecord, this.#registry.snapshot());
-				if (resolution?.kind === "blocked") {
-					await this.#terminate(tx, current, { status: "orphaned", reason: resolution.reason });
-					return { result: "marked" as const };
-				}
-			}
-			if (!current.abortRequested || current.abortReason !== undefined) tx.setTask(withAbortMark(current));
-			return { result: "marked" as const, run: invocation?.mode === "run" ? invocation : undefined };
-		}, context);
+		const marked = await this.#session.commitWith((tx) => this.markAbort(tx, id, keepRestart), context);
 		// The commit listener signalled the run; join it. A run that ignores its signal can outlive a failed Session,
 		// which ends the wait instead.
 		if (marked.run !== undefined) {

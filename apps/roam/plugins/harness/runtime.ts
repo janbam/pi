@@ -36,7 +36,9 @@ import {
 	hold,
 	type ImageProcessor,
 	imageLimits,
+	LiveDoc,
 	StoreStorage,
+	type TaskId,
 	type Wake,
 	WorkerBusy,
 	WorkerRuntime,
@@ -59,7 +61,7 @@ import {
 } from "./contract.worker.ts";
 import { effectsOf } from "./effects.ts";
 import { follow } from "./follow.ts";
-import { MainDoc, type MainState } from "./main-doc.ts";
+import { MainDoc, type MainState, sameLeftRun } from "./main-doc.ts";
 import { messages } from "./messages.ts";
 import { AppliedHolding, LOADING_MS } from "./pair.ts";
 import { mainNow as mainKeyNow, placeOnLine } from "./place.ts";
@@ -558,6 +560,24 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 		await durable.root(context);
 		// One snapshot of `MainDoc` at open: never-moved sessions remember its absence and pay zero per-send reads.
 		let mainState: Readonly<MainState> | undefined = await durable.snapshot(MainDoc, context);
+		if (mainState !== undefined && mainState.leaving.length > 0) {
+			// A self-terminated run persisted from before a crash or restart must be abort-marked before Durable's
+			// scheduler resumes so it cannot re-run a tool or start another model request on the abandoned line.
+			await durable.commit(async (tx) => {
+				const doc = await tx.doc(MainDoc);
+				const toAbort: TaskId[] = [];
+				for (const left of doc.leaving) {
+					const live = await tx.doc(LiveDoc, conversationId(left.conversation));
+					if (live.run !== undefined && sameLeftRun(left.run, live.run)) {
+						await tx.task(live.run.taskId);
+						toAbort.push(live.run.taskId);
+					}
+				}
+				for (const taskId of toAbort) await durable.markTaskAborted(tx, taskId);
+				doc.leaving.splice(0, doc.leaving.length);
+			}, context);
+			mainState = await durable.snapshot(MainDoc, context);
+		}
 		let hasMain = mainState !== undefined;
 		sources.onMain(mainState?.main ?? undefined);
 		const mainObservation = durable.observeCommits({

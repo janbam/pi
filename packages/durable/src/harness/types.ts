@@ -1132,6 +1132,12 @@ export interface Harness extends Session {
 	 */
 	abortTask(id: TaskId, context: Context): Promise<"marked" | "terminal">;
 	/**
+	 * Stage the abort mark inside the caller's commit `tx` (or orphan a blocked task with no live owned work, as
+	 * `abortTask()` does). The commit listener signals any active run invocation upon commit; joining and settling
+	 * happen after the commit. Must precede table writes in `tx` unless `tx.task(id)` was already read.
+	 */
+	markTaskAborted(tx: Tx, id: TaskId): Promise<"marked" | "terminal">;
+	/**
 	 * `tx.signal()` in a commit of its own: deliver `value` to task `taskId` under `key`. Enables scheduling, so a host
 	 * arms its recovery wakeup first, as before `submit()`. Checks nothing about the caller.
 	 */

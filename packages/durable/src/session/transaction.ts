@@ -309,6 +309,14 @@ export class Transaction implements Tx {
 		return this.#hasTableWrite;
 	}
 
+	/** Internal: task record already read or staged in this transaction (`undefined` if never read). */
+	knownTask(id: TaskId): Promise<AnyTaskRecord | undefined> | undefined {
+		const entry = this.#tasksById.get(id);
+		if (entry === undefined) return undefined;
+		if (entry.write !== undefined) return Promise.resolve(entry.write.record);
+		return entry.committedRead;
+	}
+
 	/**
 	 * Internal: whether `tx` is a transaction of a commit of the Session behind `host`. A brand check, so a proxy or
 	 * another wrapper of a transaction is not one.

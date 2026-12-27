@@ -13,6 +13,8 @@ import {
 } from "@earendil-works/pi-ai";
 import {
 	type Conversation,
+	defineExtension,
+	defineTask,
 	defineTool,
 	type EntryRecord,
 	GenerationTask,
@@ -1277,5 +1279,88 @@ describe("inbox transfer", () => {
 		gate.resolve(answer("root done"));
 		await active.wait(context);
 		await harness.close(context);
+	});
+
+	it("markTaskAborted marks a running task inside the same commit as transferInbox, signals it, and orphans a blocked task", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "pi-durable-mark-abort-"));
+		directories.add(directory);
+		const path = join(directory, "session.sqlite");
+		const started = deferred<void>();
+		let abortedSignal = false;
+		const setup = chatSetup();
+		setup.faux.setResponses([
+			(_c, o) =>
+				new Promise<AssistantMessage>((_resolve, reject) => {
+					started.resolve();
+					o?.signal?.addEventListener("abort", () => {
+						abortedSignal = true;
+						reject(new Error("aborted"));
+					});
+				}),
+			answer("target ran"),
+		]);
+
+		const { harness, root } = await openChat(await openNodeSqliteStorage(path), setup);
+		const { model } = await root.agent(context);
+		const target = await harness.createConversation(
+			{ ownership: { kind: "ownerless" }, agent: { model: model ?? null } },
+			context,
+		);
+		await root.submit({ type: "input", content: "busy" }, context);
+		await started.promise;
+
+		// Pre-read `tx.task(taskId)` before `transferInbox`, then mark aborted in the SAME commit.
+		const runTaskId = (await harness.snapshot(LiveDoc, root.id, context))!.run!.taskId;
+		const marked = await harness.commit(async (tx) => {
+			await tx.task(runTaskId);
+			await harness.transferInbox(tx, root.id, target.id, {
+				first: { type: "input", content: "go target", requestId: "ma-1" },
+			});
+			return harness.markTaskAborted(tx, runTaskId);
+		}, context);
+		expect(marked).toBe("marked");
+		harness.resume();
+		const settled = await harness.waitForTask(runTaskId, context);
+		expect(settled.state.outcome.status).toBe("aborted");
+		expect(abortedSignal).toBe(true);
+		await target.waitForIdle(context);
+		expect(transcript(await allEntries(target))).toEqual(["pi.user:go target", "pi.assistant:target ran"]);
+		await harness.close(context);
+
+		// Blocked task whose definition is no longer installed: `markTaskAborted` orphans it like `abortTask`.
+		const customTask = defineTask<null, { readonly phase: "hold" }, null>({
+			name: "test:disappearing",
+			version: 1,
+			initial: () => ({ phase: "hold" }),
+			phases: {
+				hold: () => new Promise(() => {}),
+			},
+			abort: (_t, runtime, ctx) =>
+				runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+		});
+		const ext = defineExtension({ name: "test:disappearing-ext", tasks: [customTask] });
+		const setupWithTask = chatSetup();
+		setupWithTask.registry.install(ext);
+		const first = await openChat(await openNodeSqliteStorage(path), setupWithTask);
+		const createdTaskId = await first.harness.commit(
+			(tx) =>
+				tx.createTask(customTask, null, { ownership: { kind: "conversation" }, conversationId: first.root.id }),
+			context,
+		);
+		await first.harness.close(context);
+
+		// Reopen WITHOUT `ext` so `createdTaskId` is blocked (missing definition), then abort in a transaction.
+		const withoutExt = await openChat(await openNodeSqliteStorage(path), chatSetup());
+		const orphanResult = await withoutExt.harness.commit(
+			(tx) => withoutExt.harness.markTaskAborted(tx, createdTaskId),
+			context,
+		);
+		expect(orphanResult).toBe("marked");
+		const afterOrphan = await withoutExt.harness.getTask(createdTaskId, context);
+		expect(afterOrphan?.state.status).toBe("terminal");
+		if (afterOrphan?.state.status === "terminal") {
+			expect(afterOrphan.state.outcome.status).toBe("orphaned");
+		}
+		await withoutExt.harness.close(context);
 	});
 });

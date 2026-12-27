@@ -864,11 +864,13 @@ describe("guarantee 2: no run goes on where nobody sees it", () => {
 	it("stops only the recorded run left behind, never hitting a later question-answer run on the old line", async () => {
 		const { session, worker } = await startSession("G2-exact-run");
 		const alice = await s.n.person("Alice");
+		const run1Entered = Promise.withResolvers<void>();
 		const run1Gate = makeGate();
 		const qaEntered = Promise.withResolvers<void>();
 		const qaGate = makeGate();
 		faux.setResponses([
 			async (_c, o) => {
+				run1Entered.resolve();
 				await waitGate(run1Gate, o?.signal);
 				return fauxAssistantMessage("run 1 finished naturally");
 			},
@@ -880,23 +882,25 @@ describe("guarantee 2: no run goes on where nobody sees it", () => {
 		]);
 
 		await sendPerson(worker, session, alice, ["original"], "g2-orig");
-		await waitBusy(worker, ROOT_CONVERSATION);
+		await run1Entered.promise;
 		const open = await worker.harness(context);
 
-		// Intercept `abortTask` so run 1 finishes naturally and a question-answer run starts on ROOT before abortTask runs.
-		const realAbortTask = open.durable.abortTask.bind(open.durable);
+		// Intercept `waitForTask` so run 1 finishes and a brand-new question-answer run starts on ROOT while move settles:
+		// the move marked ONLY run 1's taskId and must never touch the later QA run.
+		const realWaitForTask = open.durable.waitForTask.bind(open.durable);
 		let intercepted = false;
-		(open.durable as unknown as { abortTask: typeof open.durable.abortTask }).abortTask = async (id, ctx) => {
+		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async (id, ctx) => {
 			if (!intercepted) {
 				intercepted = true;
 				run1Gate.resolve();
-				await waitIdle(worker, ROOT_CONVERSATION);
+				const settled = await realWaitForTask(id, ctx);
 				// Simulate an allowed question-answer delivery starting a brand-new run on ROOT.
 				const rootConv = (await open.durable.conversation(ROOT_CONVERSATION_ID, context))!;
 				await rootConv.submit({ type: "input", content: "question answer", requestId: "qa-1" }, context);
 				await qaEntered.promise;
+				return settled;
 			}
-			return realAbortTask(id, ctx);
+			return realWaitForTask(id, ctx);
 		};
 
 		const moved = await moveAs(worker, {
@@ -1121,17 +1125,18 @@ describe("guarantee 4: crash atomicity, idempotency, and server away", () => {
 		assert.equal(await workerMain(worker), ROOT_CONVERSATION);
 		assert.equal(await serverMain(agent), ROOT_CONVERSATION);
 
-		// Crash AFTER the one commit, BEFORE server hears and BEFORE abortTask finishes!
+		// Crash AFTER the one commit, BEFORE server hears and BEFORE waitForTask finishes!
 		reportHook = async () => {
 			throw invalid("args", "server temporarily unreachable");
 		};
 		const open = await worker.harness(context);
-		const abortReached = Promise.withResolvers<void>();
-		const holdAbort = makeGate();
-		(open.durable as unknown as { abortTask: typeof open.durable.abortTask }).abortTask = async () => {
-			abortReached.resolve();
-			await holdAbort.promise;
-			return "marked";
+		const waitReached = Promise.withResolvers<void>();
+		const holdWait = makeGate();
+		const realWait = open.durable.waitForTask.bind(open.durable);
+		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async (id, ctx) => {
+			waitReached.resolve();
+			await holdWait.promise;
+			return realWait(id, ctx);
 		};
 
 		const movePromise = moveAs(
@@ -1144,12 +1149,12 @@ describe("guarantee 4: crash atomicity, idempotency, and server away", () => {
 			},
 			alice,
 		);
-		await abortReached.promise;
+		await waitReached.promise;
 
-		// Simulate sudden worker crash right here (before report applied and before abort finished)!
+		// Simulate sudden worker crash right here (before report applied and before waitForTask finished)!
 		assert.equal(await serverMain(agent), ROOT_CONVERSATION, "server has not heard yet");
 		const crashed = worker;
-		holdAbort.resolve();
+		holdWait.resolve();
 		await crashed.stop(context);
 		stopped.push(crashed);
 		await movePromise.catch(() => {});
@@ -1278,16 +1283,16 @@ describe("guarantee 5: concurrency, queue ownership, and caller cancellation", (
 		await sendPerson(worker, session, alice, ["start"], "g5c-start");
 		await waitBusy(worker, ROOT_CONVERSATION);
 
-		// Pause the post-commit stop of Move 1, cancel Move 1's caller, and start Move 2 immediately.
+		// Pause the post-commit waitForTask of Move 1, cancel Move 1's caller, and start Move 2 immediately.
 		const open = await worker.harness(context);
-		const realAbortTask = open.durable.abortTask.bind(open.durable);
+		const realWaitForTask = open.durable.waitForTask.bind(open.durable);
 		const stopEntered = Promise.withResolvers<void>();
 		const stopRelease = makeGate();
 		let move1StopFinished = false;
-		(open.durable as unknown as { abortTask: typeof open.durable.abortTask }).abortTask = async (id, ctx) => {
+		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async (id, ctx) => {
 			stopEntered.resolve();
 			await stopRelease.promise;
-			const result = await realAbortTask(id, ctx);
+			const result = await realWaitForTask(id, ctx);
 			move1StopFinished = true;
 			return result;
 		};
@@ -1927,5 +1932,232 @@ describe("review 2 sequences: retries, elevations, follow chains, move-moment se
 		await sendPerson(worker, session, alice, ["hello subagent"], "f4-sub", subKey);
 		await waitIdle(worker, subKey);
 		assert.ok(userInputs(await allEntries(worker, subKey)).some((e) => entryText(e).includes("hello subagent")));
+	});
+
+	it("F1: stop at a tool boundary marks abort inside the move commit so the left line starts zero further model requests or tools", async () => {
+		const { session, worker } = await startSession("F1-stop-tool-boundary");
+		const alice = await s.n.person("Alice");
+
+		let rootModelCallsAfterMove = 0;
+		let rootToolStartsAfterMove = 0;
+		let movedCommitted = false;
+
+		toolEntered = Promise.withResolvers<void>();
+		toolGate = makeGate();
+		toolAction = async () => {
+			if (movedCommitted) rootToolStartsAfterMove++;
+			return { output: "tool finished" };
+		};
+
+		const hasText = (ctx: { readonly messages: readonly { readonly content: unknown }[] }, needle: string): boolean =>
+			ctx.messages.some((m) =>
+				typeof m.content === "string"
+					? m.content.includes(needle)
+					: Array.isArray(m.content) &&
+						m.content.some(
+							(p) => typeof p === "object" && p !== null && "text" in p && String(p.text).includes(needle),
+						),
+			);
+
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("test_move", {})], { stopReason: "toolUse" }),
+			async (ctx) => {
+				const isNewLine = hasText(ctx, "new line prompt");
+				if (!isNewLine && movedCommitted) rootModelCallsAfterMove++;
+				return fauxAssistantMessage(isNewLine ? "new line answered" : "UNEXPECTED ROOT MODEL CALL");
+			},
+			async (ctx) => {
+				const isNewLine = hasText(ctx, "new line prompt");
+				if (!isNewLine && movedCommitted) rootModelCallsAfterMove++;
+				return fauxAssistantMessage(isNewLine ? "new line answered" : "UNEXPECTED ROOT MODEL CALL");
+			},
+		]);
+
+		await sendPerson(worker, session, alice, ["run tool on root"], "f1-tb-1");
+		await toolEntered.promise;
+
+		// Trigger stop-move while the tool is at its boundary; release the tool right as waitForTask begins.
+		const open = await worker.harness(context);
+		const realWait = open.durable.waitForTask.bind(open.durable);
+		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async (id, ctx) => {
+			movedCommitted = true;
+			// Confirm the task is ALREADY marked `abortRequested` before any post-commit code runs!
+			const taskRec = await open.durable.getTask(id, ctx);
+			assert.equal(taskRec?.abortRequested, true, "left generation task must be abortRequested in the move commit");
+			toolGate!.resolve();
+			return realWait(id, ctx);
+		};
+
+		const moved = await moveAs(
+			worker,
+			{
+				requestId: "f1-tb-move",
+				to: { kind: "fresh" },
+				input: { kind: "person", parts: ["new line prompt"] },
+				onRunning: { kind: "stop" },
+			},
+			alice,
+		);
+		assert.equal(moved.kind, "moved", JSON.stringify(moved));
+		await waitIdle(worker, ROOT_CONVERSATION);
+		await waitIdle(worker, moved.conversation);
+
+		assert.equal(rootModelCallsAfterMove, 0, "left line must make zero model requests after stop move");
+		assert.equal(rootToolStartsAfterMove, 0, "left line must start zero tools after stop move");
+	});
+
+	it("F1: crash right after a stop commit or a terminate commit starts zero model requests or tools on the left line on restart", async () => {
+		// Part A: crash right after a `stop` commit (at a tool boundary) before any post-commit work runs.
+		const { session, worker } = await startSession("F1-crash-stop");
+		const alice = await s.n.person("Alice");
+
+		let rootModelCallsAfterCrash = 0;
+		let rootToolStartsAfterCrash = 0;
+		let crashedNow = false;
+
+		toolEntered = Promise.withResolvers<void>();
+		toolGate = makeGate();
+		toolAction = async () => {
+			if (crashedNow) rootToolStartsAfterCrash++;
+			return { output: "done" };
+		};
+
+		const hasText = (ctx: { readonly messages: readonly { readonly content: unknown }[] }, needle: string): boolean =>
+			ctx.messages.some((m) =>
+				typeof m.content === "string"
+					? m.content.includes(needle)
+					: Array.isArray(m.content) &&
+						m.content.some(
+							(p) => typeof p === "object" && p !== null && "text" in p && String(p.text).includes(needle),
+						),
+			);
+
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("test_move", {})], { stopReason: "toolUse" }),
+			async (ctx) => {
+				const isNew = hasText(ctx, "after stop crash");
+				if (!isNew && crashedNow) rootModelCallsAfterCrash++;
+				return fauxAssistantMessage(isNew ? "new answered" : "UNEXPECTED ROOT");
+			},
+			async (ctx) => {
+				const isNew = hasText(ctx, "after stop crash");
+				if (!isNew && crashedNow) rootModelCallsAfterCrash++;
+				return fauxAssistantMessage(isNew ? "new answered" : "UNEXPECTED ROOT");
+			},
+		]);
+
+		await sendPerson(worker, session, alice, ["start tool"], "f1-cs-1");
+		await toolEntered.promise;
+
+		const open = await worker.harness(context);
+		const waitReached = Promise.withResolvers<void>();
+		const holdWait = makeGate();
+		(open.durable as unknown as { waitForTask: typeof open.durable.waitForTask }).waitForTask = async () => {
+			waitReached.resolve();
+			await holdWait.promise;
+			return undefined as never;
+		};
+
+		const movePromise = moveAs(
+			worker,
+			{
+				requestId: "f1-cs-move",
+				to: { kind: "fresh" },
+				input: { kind: "person", parts: ["after stop crash"] },
+				onRunning: { kind: "stop" },
+			},
+			alice,
+		);
+		await waitReached.promise;
+
+		// Crash right after the commit!
+		crashedNow = true;
+		const crashedPath = worker.path;
+		toolGate.resolve();
+		holdWait.resolve();
+		await worker.stop(context);
+		stopped.push(worker);
+		await movePromise.catch(() => {});
+
+		const restarted = await workerOf(session, crashedPath);
+		const rOpen = await restarted.harness(context);
+		await rOpen.ready(context);
+		const nextLine = (await rOpen.durable.snapshot(MainDoc, context))!.main!;
+		await waitIdle(restarted, ROOT_CONVERSATION);
+		await waitIdle(restarted, nextLine);
+		assert.equal(rootModelCallsAfterCrash, 0, "left line must issue zero model requests after stop-move crash");
+		assert.equal(rootToolStartsAfterCrash, 0, "left line must start zero tools after stop-move crash");
+		await restarted.close(context);
+		w = undefined;
+
+		// Part B: crash right after a `terminate` self-move commit (before the tool returns)!
+		const s2 = await startSession("F1-crash-terminate");
+		let termModelCallsAfterCrash = 0;
+		let termToolStartsAfterCrash = 0;
+		let termCrashed = false;
+		const termMoved = Promise.withResolvers<ConversationKey>();
+		const holdToolAfterMove = makeGate();
+
+		toolEntered = undefined;
+		toolGate = undefined;
+		toolAction = async ({ api, move, ctx }) => {
+			if (termCrashed) {
+				termToolStartsAfterCrash++;
+				return { output: "SHOULD NOT RE-RUN" };
+			}
+			const res = await move.move(
+				{
+					requestId: "f1-ct-move",
+					to: { kind: "fresh" },
+					input: { kind: "input", text: "after terminate crash", author: WEBHOOK_AUTHOR },
+					onRunning: { kind: "terminate", taskId: api.taskId },
+				},
+				ctx,
+			);
+			assert.equal(res.kind, "moved");
+			termMoved.resolve(res.conversation);
+			// Hang while executing until worker shutdown interrupts us (simulating crash right after commit!).
+			await waitGate(holdToolAfterMove, ctx.abortSignal);
+			return { output: "interrupted" };
+		};
+
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("test_move", {})], { stopReason: "toolUse" }),
+			async (ctx) => {
+				const isNew = hasText(ctx, "after terminate crash");
+				if (!isNew && termCrashed) termModelCallsAfterCrash++;
+				return fauxAssistantMessage(isNew ? "new terminate line answered" : "UNEXPECTED TERMINATE ROOT");
+			},
+			async (ctx) => {
+				const isNew = hasText(ctx, "after terminate crash");
+				if (!isNew && termCrashed) termModelCallsAfterCrash++;
+				return fauxAssistantMessage(isNew ? "new terminate line answered" : "UNEXPECTED TERMINATE ROOT");
+			},
+		]);
+
+		await sendPerson(s2.worker, s2.session, alice, ["start self-move tool"], "f1-ct-1");
+		const termNext = await termMoved.promise;
+
+		// Stop the worker while the tool is STILL paused (never having returned!), then reopen on the same store!
+		termCrashed = true;
+		const termPath = s2.worker.path;
+		await s2.worker.stop(context);
+		holdToolAfterMove.resolve();
+		stopped.push(s2.worker);
+
+		const termRestarted = await workerOf(s2.session, termPath);
+		const termOpen = await termRestarted.harness(context);
+		// `open()` must abort-mark the left run and clear `leaving` BEFORE `ready()`/`resume()` can run a single step.
+		assert.equal(
+			(await termOpen.durable.snapshot(MainDoc, context))?.leaving.length,
+			0,
+			"leaving must be reconciled before Durable resumes",
+		);
+		await termOpen.ready(context);
+		await waitIdle(termRestarted, ROOT_CONVERSATION);
+		await waitIdle(termRestarted, termNext);
+
+		assert.equal(termToolStartsAfterCrash, 0, "left line must not re-run the tool after terminate-move crash");
+		assert.equal(termModelCallsAfterCrash, 0, "left line must make zero model requests after terminate-move crash");
 	});
 });

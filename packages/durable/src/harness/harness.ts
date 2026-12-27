@@ -394,6 +394,10 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		return this.#tasks.abort(id, context);
 	}
 
+	async markTaskAborted(tx: Tx, id: TaskId): Promise<"marked" | "terminal"> {
+		return (await this.#tasks.markAbort(tx, id)).result;
+	}
+
 	async signal<T>(
 		taskId: TaskId,
 		token: SignalToken<T>,
