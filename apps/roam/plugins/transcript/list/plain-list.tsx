@@ -83,8 +83,12 @@ const STEER_FRAMES = 60;
 /** A visit's message to put in view once. */
 type Visit = { readonly entry: number; readonly resume: boolean; isPlaced(): boolean; placed(): void };
 
-/** What the list draws and reports. */
-type Reveal = { readonly visit: Visit; readonly key: string | undefined };
+/** Only steering to a visible row calls landed: restoring or a gesture ends the visit without opening anything. */
+type Reveal = {
+	readonly visit: Visit;
+	readonly key: string | undefined;
+	readonly landed?: () => void;
+};
 
 export type PlainListProps<R extends { readonly key: string }> = {
 	readonly rows: readonly R[];
@@ -446,7 +450,7 @@ export function PlainList<R extends { readonly key: string }>(props: PlainListPr
 	 * finger is down. After `STEER_FRAMES` the visit is over where it stands.
 	 */
 	const steer = useCallback(
-		(target: number, visit: Visit) => {
+		(target: number, { visit, landed }: Reveal) => {
 			const s = state.current;
 			const element = scroller.current!;
 			if (s.owner.kind !== "reveal") {
@@ -468,6 +472,7 @@ export function PlainList<R extends { readonly key: string }>(props: PlainListPr
 			cancelAnimationFrame(s.steerFrame);
 			if (s.still >= 2 || s.steered >= STEER_FRAMES) {
 				visit.placed();
+				landed?.();
 				s.placedHere = visit;
 				own(off ? PLACE : END);
 				return;
@@ -556,7 +561,7 @@ export function PlainList<R extends { readonly key: string }>(props: PlainListPr
 			if (restoreEnd) {
 				own(END);
 				pin();
-			} else if (target !== undefined) steer(target, reveal!.visit);
+			} else if (target !== undefined) steer(target, reveal!);
 			else if (putBack) own(RESTORE);
 			else {
 				// The chrome's restore or a reveal over: the reader's place, or the end where the list stands at it.

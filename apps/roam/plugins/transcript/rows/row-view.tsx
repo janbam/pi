@@ -49,7 +49,15 @@ export const RowView = memo(function RowView({
 		case "thought":
 			// Keyed by its first state: another detail level opens or closes the whole row, its element and the watch
 			// on it together (an inner key would leave the watch on the element it replaced).
-			return <ThoughtRow key={String(row.open)} entry={row.entry} open={row.open} answeredAt={row.answeredAt} />;
+			return (
+				<ThoughtRow
+					key={String(row.open)}
+					entry={row.entry}
+					open={row.open}
+					answeredAt={row.answeredAt}
+					expand={expand}
+				/>
+			);
 		case "results":
 			return <ResultsRow results={row.results} />;
 		case "nested":
