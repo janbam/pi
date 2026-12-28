@@ -200,8 +200,15 @@ function settlementNotice(delivery: Extract<SessionRequestDelivery, { kind: "set
 			entry: { kind: "pi.things.request-status", data },
 		};
 	}
+	const { question } = delivery;
 	const answer = status === "resolved" ? delivery.answer : undefined;
-	const data = { request, status, ...(answer !== undefined && { answer: { text: answer.text } }) };
+	// The model reads what the entry keeps: which question this settles, then what was said to it.
+	const data = {
+		request,
+		status,
+		...(question !== undefined && { question }),
+		...(answer !== undefined && { answer: { text: answer.text } }),
+	};
 	return {
 		content: `Question status update (JSON): ${JSON.stringify(data)}`,
 		entry: { kind: "pi.things.reply", data: { ...data, toolCall: delivery.toolCall } },

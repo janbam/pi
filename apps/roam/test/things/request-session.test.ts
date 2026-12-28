@@ -594,6 +594,7 @@ test(
 					request,
 					...ask.origin,
 					status,
+					question: ask.input.question,
 					...(status === "resolved" ? { answer: { text: "Private answer" } } : {}),
 				},
 			]);
@@ -607,7 +608,7 @@ test(
 	},
 );
 
-test("skips a closure when the asker is archived and sends only status when a request expires", async (t) => {
+test("skips a closure when the asker is archived and sends the question and status when a request expires", async (t) => {
 	const deliveries: SessionRequestDelivery[] = [];
 	const { w, store, workspace, a, recipient } = await setup(
 		t,
@@ -647,7 +648,7 @@ test("skips a closure when the asker is archived and sends only status when a re
 		await eventually(() => assert.equal(w.rows("requests").find((row) => row.request === request)?.delivery, "gone"));
 		assert.deepEqual(
 			deliveries.filter(({ kind }) => kind === "settled"),
-			[{ kind: "settled", request, ...ask.origin, status: "expired" }],
+			[{ kind: "settled", request, ...ask.origin, status: "expired", question: ask.input.question }],
 		);
 		assert.deepEqual(await writes.withdraw({ request }, ctx), { request, status: "expired" });
 	});

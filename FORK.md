@@ -67,6 +67,7 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 
 - `MainLine.move` switches, forks or starts fresh. A switch back to a line still stopping returns `target_running` without moving any inputs. One Durable commit changes main, carries choices, queued inputs and unheard chat, puts an optional input before the moved queue, records how the old run ends and remembers the result by request id. The server follows by report. Never mix `MainLine` and `setMain` in one session.
 - `useRevealEntry` also reaches folded steps. A step opens only when the list lands. Its mark belongs to that visit and never steers another run.
+- A settled question's reply (`pi.things.reply`) carries the question's first 400 characters as `question`, in its data and in the text the model reads, since it can land on a line where the question isn't. Entries from before have none. `janbam.sessiontree` puts it beside the answer.
 
 **At a merge**
 

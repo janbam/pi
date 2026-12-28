@@ -458,7 +458,7 @@ it("delivers a non-main agent's Question and retries both acknowledgements acros
 			name: "Question model",
 			script: [
 				callAnswer("codemode", {
-					code: 'return await tools.pi__things__workspace__ask({ question: "When shall we meet?" });',
+					code: 'return await tools.pi__things__workspace__ask({ question: "When shall we meet?".padEnd(500, "!") });',
 				}),
 				"Question raised. Continuing.",
 				"Reply received.",
@@ -540,8 +540,10 @@ it("delivers a non-main agent's Question and retries both acknowledgements acros
 		conversation,
 		toolCall,
 		status: "resolved",
+		question: "When shall we meet?".padEnd(400, "!"),
 		answer: { text: "Tuesday" },
 	} as const;
+	const { question } = settled;
 	const subagentEntries = () => readEntries(session, conversation);
 	const says = (entries: EntryRecord[], text: string) =>
 		entries.some((entry) =>
@@ -563,8 +565,13 @@ it("delivers a non-main agent's Question and retries both acknowledgements acros
 		before.map(({ kind, data }) => ({ kind, data })),
 		[
 			{ kind: CARD, data: { request, toolCall } },
-			{ kind: REPLY, data: { request, status: "resolved", answer: settled.answer, toolCall } },
+			{ kind: REPLY, data: { request, status: "resolved", question, answer: settled.answer, toolCall } },
 		],
+	);
+	const told = JSON.stringify({ request, status: "resolved", question, answer: settled.answer });
+	assert.deepEqual(
+		before[1]?.model?.map(({ content }) => content),
+		[`Question status update (JSON): ${told}`],
 	);
 	assert.equal(String(before[0]?.id), anchor);
 	const runtime = await server.host.registry(ServerRuntime, context);

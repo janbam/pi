@@ -48,7 +48,9 @@ import { AskRole, RoleRequestAnswer } from "./request-builtins.ts";
 import {
 	publicRequestOutcome,
 	QuestionAnswer,
+	type QuestionInput,
 	type RaisedRequest,
+	REPLY_QUESTION_MAX,
 	type RequestAnswer,
 	type RequestEntryReference,
 	type RequestHead,
@@ -1016,7 +1018,7 @@ export class RequestStore {
 	}
 
 	/**
-	 * Loads the checked Question answer only for a still-pending, retained delivery; a `notice: false` request's notice
+	 * Loads the question's beginning and its checked answer only for a still-pending, retained delivery; a `notice: false` request's notice
 	 * is its raising task's wake, with a resolved one's result.
 	 */
 	async resolveDelivery(tx: Tx, delivery: RequestEntryReference): Promise<SessionRequestDelivery | undefined> {
@@ -1028,14 +1030,18 @@ export class RequestStore {
 			const result = row?.outcome?.kind === "resolved" ? row.outcome.result : undefined;
 			return { ...delivery, kind: "wake", task, ...(result === undefined ? {} : { result }) };
 		}
-		if (delivery.kind !== "settled" || delivery.status !== "resolved")
-			return (await this.deliveryPending(tx, delivery)) ? delivery : undefined;
+		if (delivery.kind !== "settled") return (await this.deliveryPending(tx, delivery)) ? delivery : undefined;
 		const row = await tx.get(this.#rows, { request: delivery.request });
-		if (row?.type !== Question.name || row.delivery !== "pending" || row.outcome?.kind !== "resolved") return;
+		if (row?.type !== Question.name || row.delivery !== "pending") return undefined;
+		// The agent's own words, repeated however it settled: the reply can land where the asking call isn't in sight.
+		const { question } = row.input as Static<typeof QuestionInput>;
+		const settled = { ...delivery, question: question.slice(0, REPLY_QUESTION_MAX).toWellFormed() };
+		if (delivery.status !== "resolved") return settled;
+		if (row.outcome?.kind !== "resolved") return undefined;
 		// Question's first-answer rule records the checked answer itself as its immutable result.
 		const { result } = row.outcome;
-		if (checkValue(QuestionAnswer, result) !== undefined) return delivery;
-		return { ...delivery, answer: { text: (result as Static<typeof QuestionAnswer>).text } };
+		if (checkValue(QuestionAnswer, result) !== undefined) return settled;
+		return { ...settled, answer: { text: (result as Static<typeof QuestionAnswer>).text } };
 	}
 
 	/** Records a stored request entry's anchor or the settled reply's disposition, independently of one another. */
