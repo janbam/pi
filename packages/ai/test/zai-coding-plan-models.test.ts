@@ -38,8 +38,8 @@ it("uses API-equivalent reference costs for Coding Plan models", () => {
 
 it("marks GLM-5.3 models as always-thinking across providers", () => {
 	for (const [provider, modelId, expectedLevels] of [
-		["cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3", ["low", "medium", "high"]],
-		["cloudflare-workers-ai", "@cf/zai-org/glm-5.3", ["low", "medium", "high"]],
+		["cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3", ["low", "high", "max"]],
+		["cloudflare-workers-ai", "@cf/zai-org/glm-5.3", ["low", "high", "max"]],
 		["opencode-go", "glm-5.3", ["low", "high", "max"]],
 		["opencode-go", "glm-5.3-flash", ["low", "high", "max"]],
 		["openrouter", "z-ai/glm-5.3", ["low", "high", "max"]],

@@ -1,7 +1,9 @@
 import type { Usage } from "@earendil-works/pi-ai";
-import { Container } from "@earendil-works/pi-tui";
+import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
+import { createCompactionSummaryMessage } from "../src/core/messages.ts";
 import { type SessionEntry, SessionManager } from "../src/core/session-manager.ts";
+import { CompactionSummaryMessageComponent } from "../src/modes/interactive/components/compaction-summary-message.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -125,14 +127,16 @@ describe("InteractiveMode compaction events", () => {
 		const fakeThis = {
 			isInitialized: true,
 			sessionManager,
+			outputPad: 1,
 			buildTranscriptEntries: Reflect.get(InteractiveMode.prototype, "buildTranscriptEntries"),
+			renderTranscript: Reflect.get(InteractiveMode.prototype, "renderTranscript"),
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
 			autoCompactionEscapeHandler: undefined as (() => void) | undefined,
 			autoCompactionLoader: undefined,
 			defaultEditor: {},
 			statusContainer: { clear: vi.fn() },
-			chatContainer: { clear: vi.fn() },
+			chatContainer: Object.assign(new Container(), { clear: vi.fn() }),
 			renderSessionEntries: vi.fn(),
 			renderProjectTrustWarningIfNeeded: vi.fn(),
 			showError: vi.fn(),
@@ -175,6 +179,81 @@ describe("InteractiveMode compaction events", () => {
 		expect(fakeThis.chatContainer.clear).toHaveBeenCalledTimes(1);
 		expect(renderedIds(1)).toEqual(transcriptOrder);
 		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
+	});
+
+	test("puts a notice above the kept messages only when some are drawn", () => {
+		initTheme("dark");
+		const renderTranscript = (keepLast: boolean) => {
+			const sessionManager = SessionManager.inMemory();
+			sessionManager.appendMessage({ role: "user", content: "summarized", timestamp: 1 });
+			const lastId = sessionManager.appendMessage({ role: "user", content: "kept", timestamp: 2 });
+			// A compaction that keeps nothing points at an entry that draws nothing.
+			const firstKeptId = keepLast ? lastId : sessionManager.appendCustomEntry("invisible", {});
+			sessionManager.appendCompaction("summary", firstKeptId, 987_637);
+			const chatContainer = new Container();
+			const fakeThis = Object.assign(Object.create(InteractiveMode.prototype), {
+				runtimeHost: { session: { sessionManager } },
+				chatContainer,
+				outputPad: 1,
+				renderSessionEntries: (entries: SessionEntry[]) => {
+					for (const entry of entries) {
+						if (entry.type === "message") chatContainer.addChild(new Text("kept message", 0, 0));
+						if (entry.type !== "compaction") continue;
+						chatContainer.addChild(new Spacer(1));
+						chatContainer.addChild(
+							new CompactionSummaryMessageComponent(
+								createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp),
+							),
+						);
+					}
+				},
+			});
+			(Reflect.get(InteractiveMode.prototype, "renderTranscript") as (this: typeof fakeThis) => void).call(fakeThis);
+			return stripAnsi(chatContainer.render(200).join("\n"));
+		};
+
+		const output = renderTranscript(true);
+		expect(output).toContain(
+			`Messages before this point (${(987_637).toLocaleString()} tokens) were compacted into the summary below. /tree shows the full history.`,
+		);
+		const notice = output.indexOf("[earlier messages compacted]");
+		const kept = output.indexOf("kept message");
+		expect(notice).toBeGreaterThanOrEqual(0);
+		expect(kept).toBeGreaterThan(notice);
+		expect(output.indexOf("[compaction]")).toBeGreaterThan(kept);
+
+		// Nothing kept: the summary is the top of the chat, so the notice would repeat it.
+		const nothingKept = renderTranscript(false);
+		expect(nothingKept).toContain("[compaction]");
+		expect(nothingKept).not.toContain("[earlier messages compacted]");
+	});
+
+	test("redraws the transcript when a compaction entry is appended at a turn boundary", async () => {
+		const sessionManager = SessionManager.inMemory();
+		const keptId = sessionManager.appendMessage({ role: "user", content: "kept", timestamp: 1 });
+		const compactionId = sessionManager.appendCompaction("summary", keptId, 456);
+		const laterId = sessionManager.appendMessage({ role: "user", content: "later", timestamp: 2 });
+		const fakeThis = {
+			isInitialized: true,
+			sessionManager,
+			entriesRenderedByBoundaryCompaction: new Set<string>(),
+			footer: { invalidate: vi.fn() },
+			programStatus: { handleEvent: vi.fn() },
+			chatContainer: { clear: vi.fn() },
+			renderTranscript: vi.fn(),
+			ui: { requestRender: vi.fn() },
+		};
+		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
+			this: typeof fakeThis,
+			event: { type: "entry_appended"; entry: SessionEntry },
+		) => Promise<void>;
+
+		await handleEvent.call(fakeThis, { type: "entry_appended", entry: sessionManager.getEntry(compactionId)! });
+
+		expect(fakeThis.chatContainer.clear).toHaveBeenCalledTimes(1);
+		expect(fakeThis.renderTranscript).toHaveBeenCalledTimes(1);
+		// The later entry was drawn with the transcript; its own pending event must not draw it again.
+		expect([...fakeThis.entriesRenderedByBoundaryCompaction]).toEqual([laterId]);
 	});
 
 	test("updates the working state when the same agent run resumes after compaction", async () => {
