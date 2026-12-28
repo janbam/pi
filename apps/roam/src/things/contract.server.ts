@@ -555,7 +555,7 @@ export const RestoreId = str<RestoreId>();
 
 /** The things layer's store: every table's rows as named queries (each a key or index search), and every write. */
 export const ThingsStore = thingsPlugin.local("store", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
 		...RUNS_MEMBERS,
@@ -698,7 +698,9 @@ export const ThingsStore = thingsPlugin.local("store", {
 		 * Renames live workspace `workspace` (`Workspace.rename`: Rename there, with `caller`), checked at the write's
 		 * turn over the live lines: an archived one is refused as for none (archived is unreadable until restored).
 		 */
-		renameWorkspace: method(obj({ workspace: WorkspaceId, name: str({ min: 1, max: 200 }), caller: opt(Caller) })),
+		renameWorkspace: method(
+			obj({ workspace: WorkspaceId, name: str({ min: 1, max: 200 }), was: opt(str()), caller: opt(Caller) }),
+		),
 		/** Sets what live workspace `workspace` opens with, a view or an app (`null`: none; `Workspace.setOpensWith`). */
 		setOpensWith: method(obj({ workspace: WorkspaceId, opensWith: OpensWith, caller: opt(Caller) })),
 		/**

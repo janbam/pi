@@ -193,6 +193,8 @@ export const catalog = {
 		detailCommand: "详细程度…",
 		compactCommand: "压缩上下文…",
 		compactTitle: "摘要的自定义指令（可选）",
+		compactSent: "请求已发送给智能体。",
+		compactPending: "智能体已有待处理的请求。",
 		compactNow: "立即压缩",
 		compactWith: (instructions: string) => `按以下指令压缩：${instructions}`,
 		commandsTitle: "命令",

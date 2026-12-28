@@ -203,6 +203,8 @@ export const catalog = {
 		detailCommand: "Detailgrad…",
 		compactCommand: "Kontext zusammenfassen…",
 		compactTitle: "Eigene Anweisungen für die Zusammenfassung (optional)",
+		compactSent: "Anfrage an den Agenten gesendet.",
+		compactPending: "Der Agent hat bereits eine offene Anfrage.",
 		compactNow: "Jetzt zusammenfassen",
 		compactWith: (instructions: string) => `Zusammenfassen mit: ${instructions}`,
 		commandsTitle: "Befehle",

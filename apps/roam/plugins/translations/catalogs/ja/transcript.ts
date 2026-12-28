@@ -179,6 +179,8 @@ export const catalog = {
 		detailCommand: "詳細レベル…",
 		compactCommand: "コンテキストを圧縮…",
 		compactTitle: "要約へのカスタム指示（任意）",
+		compactSent: "エージェントにリクエストを送りました。",
+		compactPending: "エージェントにはすでに処理待ちのリクエストがあります。",
 		compactNow: "今すぐ圧縮",
 		compactWith: (instructions: string) => `次の指示で圧縮：${instructions}`,
 		commandsTitle: "コマンド",

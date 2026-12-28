@@ -188,7 +188,11 @@ export async function sessionsServer(
 	// roots instead of routed (this tier has no workers): every other hold of a root goes to the test's host (a choice's
 	// check holds `SessionModels` as the server).
 	let real: Host<PiRoamPrincipal> | undefined;
-	const root = async <T>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>, ctx: Context) =>
+	const root = async <T>(
+		fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>,
+		ctx: Context,
+		options?: { readonly principal?: PiRoamPrincipal },
+	) =>
 		(await hostOf.promise).root(
 			(inner) =>
 				fn(
@@ -209,6 +213,7 @@ export async function sessionsServer(
 					}),
 				),
 			ctx,
+			options,
 		);
 	const recording = new Proxy({} as Host<PiRoamPrincipal>, {
 		get: (_target, name) => {

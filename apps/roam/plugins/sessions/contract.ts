@@ -356,6 +356,16 @@ export const AgentThingId = str<AgentThingId>();
 /** Durable's root conversation's key (its id is always 1): a new session's main conversation. */
 export const ROOT_MAIN = "1" as ConversationKey;
 
+/** `SessionSummary`'s fields, named apart so that its migration can name their type. */
+const SummarySchema = obj({
+	run: oneOf("idle", "busy", "failed", "stopped"),
+	reason: opt(str({ max: 200 })),
+	busy: int({ min: 0 }),
+	answeredAt: int<EpochMs>({ min: 0 }),
+	main: ConversationKey,
+	description: opt(str({ max: 200 })),
+});
+
 /**
  * What every list shows of a session (target §9, "The session's row facts"), to anyone who sees its row: nothing a tick
  * guards. `run`: the main conversation's run kind; `reason`: a failure's or a stop's reason (never its detail, which
@@ -365,17 +375,13 @@ export const ROOT_MAIN = "1" as ConversationKey;
  * only moves forward and moves with each new final answer the worker reports: a person's read mark
  * (`pi.sessions.read-at`, the newest answer's time they saw) below it makes the session unread; `main`: the main
  * conversation's key, what the session's screen shows first, so a page holds its conversation without reading the
- * agent thing first.
+ * agent thing first; `description`: what the session is about (`SessionDescription`), for everyone who sees the row.
+ * Version 1 already fits: only the optional description is new.
  */
 export const SessionSummary = defineSummary({
-	version: 1,
-	schema: obj({
-		run: oneOf("idle", "busy", "failed", "stopped"),
-		reason: opt(str({ max: 200 })),
-		busy: int({ min: 0 }),
-		answeredAt: int<EpochMs>({ min: 0 }),
-		main: ConversationKey,
-	}),
+	version: 2,
+	schema: SummarySchema,
+	migrate: (old) => old as Static<typeof SummarySchema>,
 	fields: ["run", "busy", "answeredAt"],
 });
 
@@ -671,7 +677,7 @@ export type Compact = Static<typeof Compact>;
 
 /**
  * The command a session's composer runs itself (`/compact [instructions]`, pi's): it asks for `compact` for a reader
- * with Configure and never reaches the agent. As pi's built-in commands win over prompt templates, a template of this
+ * with Configure. A worker plugin may relay the request to the agent. As pi's built-in commands win over prompt templates, a template of this
  * name is left out.
  */
 export const COMPACT_COMMAND = "compact";
@@ -691,7 +697,7 @@ export const COMPACT_COMMAND = "compact";
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
-	version: 1,
+	version: 2,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -703,7 +709,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		withdraw: method(Withdraw, Withdrawal),
 		take: method(obj({ item: int({ min: 1 }) }), bool()),
 		abort: method(),
-		compact: method(Compact),
+		compact: method(Compact, union([nul(), oneOf("sent", "pending")])),
 		// A running compaction's task id, as the view's `pi.live` lists it.
 		cancelCompaction: method(obj({ task: int({ min: 1 }) })),
 	},

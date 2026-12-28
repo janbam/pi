@@ -1479,16 +1479,19 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				write((tx) => tree.rename(tx, thing, name), ctx, renameChecked(thing, from)),
 			setView: ({ thing, view, from }, ctx) =>
 				write((tx) => tree.setView(tx, thing, view), ctx, renameChecked(thing, from)),
-			renameWorkspace: ({ workspace, name, caller }, ctx) =>
-				write(
-					(tx) => tree.renameWorkspace(tx, workspace, name),
+			renameWorkspace: async ({ workspace, name, was, caller }, ctx) => {
+				const renamed = await write(
+					(tx) => tree.renameWorkspace(tx, workspace, name, was),
 					ctx,
 					guarded(
 						caller,
 						(c) => tickCheck(workspace, "rename", c),
 						(asks) => liveRefusal(asks.reads, workspace),
 					),
-				),
+				);
+				if (!renamed && was !== undefined) throw invalid("args", "things: workspace name changed", "name_changed");
+				return null;
+			},
 			setOpensWith: ({ workspace, opensWith, caller }, ctx) =>
 				write(
 					(tx) => tree.setOpensWith(tx, workspace, opensWith),

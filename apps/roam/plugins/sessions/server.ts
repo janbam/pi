@@ -11,6 +11,7 @@ import { ReadAt, SESSION_SWITCHES, SessionToolsKind, SessionWorkspace } from "./
 import { serveConversationChoice } from "./conversation-choice.ts";
 import { serveDefaults } from "./defaults.ts";
 import { serveFacts } from "./facts.ts";
+import { serveDescription } from "./first-message-name.ts";
 import { serveOwnAgent } from "./own-agent.ts";
 import { SessionFolders, serveSessionFolders } from "./place-folders.ts";
 import { sessionsPlugin } from "./plugin.ts";
@@ -40,6 +41,7 @@ export default defineFacet((host, self) => {
 	serveOwnAgent(host);
 	serveAgentThings(host);
 	serveFacts(host);
+	serveDescription(host);
 	serveMarks(host, [ReadAt]);
 	serveStartPass(host);
 	serveReferences(host);

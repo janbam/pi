@@ -33,7 +33,8 @@ import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { chatMentions, mentionsOwnAgent, primeChat, takeChatDigestInTx, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
 import { AgentConversation, type EntriesQuery, type ImageRef, SAID_MAX, type SendPart } from "./contract.ts";
-import { compactByHand } from "./hand-compaction.ts";
+import { HandCompaction } from "./contract.worker.ts";
+import { compactByHand, handRequests } from "./hand-compaction.ts";
 import { entryContent, imageBytes, shownEntry, viewMapper } from "./image-references.ts";
 import { messages } from "./messages.ts";
 import { sessionsPlugin } from "./plugin.ts";
@@ -55,6 +56,8 @@ export const Followed = sessionsPlugin.local("followed-conversation", {
 
 /** Serves `AgentConversation` on `host`, and the one follow per conversation behind it. */
 export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
+	host.serve(HandCompaction, { compose: (table) => table[0]?.value });
+	const offer = handRequests();
 	// No linger: a follower left after its last reader would keep the worker from its idle stop.
 	host.serve(Followed, ({ conversation }, self) => {
 		const harness = self.registry(SessionHarness);
@@ -78,6 +81,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 		AgentConversation,
 		({ session, conversation }, principal, _admitted, self) => {
 			const harness = self.registry(SessionHarness);
+			const handlers = self.registry(HandCompaction);
 			const id = conversationId(conversation);
 			// The harness may still be opening when a call comes (a worker just started): the call waits for it as long as
 			// its caller's context lets it, and for the conversation, which a key of no conversation of the session
@@ -198,9 +202,15 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					await stopConversation((await open(ctx)).harness, conversation, ctx);
 					return null;
 				},
-				// Answered once the compaction ended; refused when it made no summary (nothing to cut, or a failure).
-				compact: async ({ instructions }, ctx) => {
+				// Only a person's request may be passed on. A decline leaves Durable's path unchanged.
+				compact: async (args, ctx) => {
+					const { instructions } = args;
 					const { harness: found, conversation: opened } = await open(ctx);
+					await found.ready(ctx);
+					if (ctx.principal?.kind === "person" && handlers.value !== undefined) {
+						const answer = await offer(handlers, { ...args, conversation, by: authorOf(ctx.principal) }, ctx);
+						if (answer !== "pass") return answer;
+					}
 					await compactByHand(found, opened, ctx, instructions);
 					return null;
 				},

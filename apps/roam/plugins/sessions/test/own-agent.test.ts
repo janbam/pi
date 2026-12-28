@@ -24,6 +24,8 @@ import { Things } from "@earendil-works/pi-roam/v1/server";
 import { ids, ROOT_CONVERSATION, within } from "@earendil-works/pi-roam/v1/testing";
 import { RowFacts } from "../../../test/things/faults.ts";
 import { collected } from "../../../test/until.ts";
+import { SessionDescription } from "../contract.server.ts";
+import type { SessionSummary } from "../contract.ts";
 import { OwnAgent, type Report } from "../own.ts";
 import { asWorker, type SessionsServer, sessionsServer } from "./sessions.ts";
 
@@ -207,6 +209,58 @@ describe("naming from the first message (ERNDL-1593)", () => {
 	async function nameOf(session: SessionId): Promise<string | undefined> {
 		return (await s.n.things.workspace(session, context))?.name;
 	}
+
+	it("replaces automatic titles only and publishes descriptions even after a manual rename", async () => {
+		const session = await s.session("Session", { nameFromFirstMessage: true });
+		const descriptions = await s.n.host.get(SessionDescription, {}, context);
+		const set = (title: string, summary: string) => descriptions.set({ session, title, summary }, context);
+		await holding({ kind: "worker", session }, session, (own, ctx) => own.name({ name: "First" }, ctx));
+		assert.equal(await set("Automatic", "One"), "named");
+		assert.equal(await set("New", "Two"), "named");
+		assert.equal(await nameOf(session), "New");
+		await s.n.things.renameWorkspace({ workspace: session, name: "Mine" }, context);
+		assert.equal(await set("Lost", "Three"), "kept");
+		assert.equal(await nameOf(session), "Mine");
+		assert.deepEqual((await worldFacts(session))?.summary, {
+			run: "idle",
+			busy: 0,
+			answeredAt: 0,
+			main: "1",
+			description: "Three",
+		});
+		const chosen = await s.session("Chosen");
+		assert.equal(await descriptions.set({ session: chosen, title: "Lost", summary: "Four" }, context), "kept");
+		assert.equal(await nameOf(chosen), "Chosen");
+	});
+
+	it("keeps a person's name for good once a title met it, even renamed back to the automatic one", async () => {
+		const session = await s.session("Session", { nameFromFirstMessage: true });
+		const descriptions = await s.n.host.get(SessionDescription, {}, context);
+		const rename = (name: string) => s.n.things.renameWorkspace({ workspace: session, name }, context);
+		assert.equal(await descriptions.set({ session, title: "Automatic" }, context), "named");
+		await rename("Mine");
+		assert.equal(await descriptions.set({ session, title: "Lost" }, context), "kept");
+		await rename("Automatic");
+		assert.equal(await descriptions.set({ session, title: "Lost" }, context), "kept");
+		assert.equal(await nameOf(session), "Automatic");
+	});
+
+	it("saves a description without touching the name: given alone, or by agents that may not rename", async () => {
+		const session = await s.session("Session", { nameFromFirstMessage: true });
+		const descriptions = await s.n.host.get(SessionDescription, {}, context);
+		const described = async () => ((await worldFacts(session))?.summary as SessionSummary).description;
+		assert.equal(await descriptions.set({ session, summary: "Alone" }, context), "kept");
+		assert.equal(await described(), "Alone");
+		const by = { kind: "plugin", plugin: ids.plugin("test.roles") } as const;
+		const agents = { kind: "agent", session } as const;
+		await s.n.things.setRole({ workspace: session, party: agents, role: "viewer", source: by, by }, context);
+		assert.equal(await descriptions.set({ session, title: "Lost", summary: "Viewer" }, context), "kept");
+		assert.equal(await described(), "Viewer");
+		// The stand-in is still ours to replace: the first message names the session, and leaves the description.
+		await holding({ kind: "worker", session }, session, (own, ctx) => own.name({ name: "First" }, ctx));
+		assert.equal(await nameOf(session), "First");
+		assert.equal(await described(), "Viewer");
+	});
 
 	it("renames a session that still has its stand-in, then waits no more", async () => {
 		const session = await s.session("Session", { nameFromFirstMessage: true });

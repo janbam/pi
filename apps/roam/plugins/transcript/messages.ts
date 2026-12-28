@@ -214,6 +214,8 @@ export const messages = transcriptPlugin.messages({
 		// and its one item, the query its instructions (pi's word: `/compact [instructions]`).
 		compactCommand: "Compact context…",
 		compactTitle: "Custom instructions for the summary (optional)",
+		compactSent: "Request sent to the agent.",
+		compactPending: "The agent already has a pending request.",
 		compactNow: "Compact now",
 		compactWith: (instructions: string) => `Compact with: ${instructions}`,
 		// The composer's own commands in its `/` list (`compact-completion.tsx`): their group, `/compact`'s hint.

@@ -55,7 +55,8 @@ start. Its `making` resolves the input and names the agent thing as its **fixed 
 - **Its name** (target §9, "A session's name"): a make with `nameFromFirstMessage` (the add sheet's form, which asks
   no name; the coding app's start) keeps the make's name as a stand-in on A's row; the worker finds the main
   conversation's first input in Durable and hands its name to `OwnAgent.name`, which renames the session, as the
-  server, while its name is still the stand-in, then clears it. A name someone chose stays.
+  server, while its name is still the stand-in, then clears it. The comparison is part of the rename (`Workspace.setName({ name, was }, ctx)` refuses a stale name with `invalid` details `"name_changed"`).
+- **Title and description:** trusted server code gets `SessionDescription` from `/v1/server/sessions` with params `{}`. Its `set({ session, title?, summary? }, ctx)` returns `"named"` if the session's agent replaced the stand-in or the last automatic title, `"kept"` otherwise: also with no title, and where the agents have no Rename. A different name (also one given through the tools), or one with no record, stays, and once `set` met one it stays even if renamed back. Every outcome saves a given summary (up to 200 characters) as `SessionSummary.description`, visible to anyone who can see that row, without waking a worker.
 - **Where it starts** (`start-location.ts`): an asked choice if the maker may use its machine (else refused); else a
   usable preset; else a scratch folder on This device; else nowhere. A **scratch folder** is a new empty folder made at
   the make, before its commit, through the keeper (`machineScratch`): `<scratch root>/<session id>`, the root Pi's data
@@ -330,7 +331,7 @@ references, mentions' expansions emptied, system messages without their text, wh
 `pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when the run already took it from the
 queue), `returned` (followed state: the caller's queued messages Stops withdrew, live, from the conversation's
 `ReturnsDoc`) and `take({ item })` (each taken back once), `abort()` (Stop), `compact({ instructions? })` (Configure:
-Durable's manual compaction, started once the harness is ready and answered once it ended, as pi's `/compact`: refused
+a worker plugin can take this over, otherwise Durable's manual compaction, started once the harness is ready and answered once it ended, as pi's `/compact`: refused
 "Nothing to compact yet" when there was nothing to cut, and with the error when its summary failed (else the
 transcript's marker would just go); one asked by hand at a time per conversation (a second meanwhile refused "A
 compaction is already running"); the summary placed at once when idle, else at the run's next step;
@@ -341,6 +342,8 @@ fail the run, by stopping the conversation as Stop does (the run "Stopped", a ha
 longer listed is left as it ended; an automatic one cancelled may start again at the run's next step, as in pi). One
 local object per conversation follows Durable's view and its `ReturnsDoc` once, however many people read them. A page's
 holder built against another version of its contract gets `contract_mismatch` and reloads.
+
+**Manual compaction:** contribute a `HandCompactor` to `HandCompaction` from `/v1/worker/sessions`. The first contribution in plugin order gets `({ conversation, by, instructions? }, context)` for a person's slash command or menu request before any Durable task. Return `"pass"` for normal compaction, `"sent"` once delivered, or `"pending"` if a previous delivery still awaits action. Roam shares an in-flight delivery across callers and reports a repeat as pending; after delivery the plugin tracks pending work. The delivery outlives its callers; its context ends only when the handler is unloaded or after 60 seconds. Honor that cancellation: it fails the request rather than also starting Durable.
 
 **Only its sender takes a queued input back** (`withdraw` checks the queued item's author against the caller, by
 person: any of their sign-ins), never a holder of Stop: Stop withdraws every person's typed queued message at once,

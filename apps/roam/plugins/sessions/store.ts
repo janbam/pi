@@ -89,6 +89,8 @@ export const AgentRow = obj({
 	answeredAt: EpochMs,
 	wakeAt: EpochMs,
 	standIn: str(),
+	automaticName: opt(str()),
+	description: opt(str()),
 	main: ConversationKey,
 });
 
@@ -133,7 +135,7 @@ export type ChoiceRow = Static<typeof ChoiceRow>;
 
 /** The agent thing's store: its rows as named queries (each a key or index search), and every write. */
 export const AgentStore = sessionsPlugin.local("store", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
 		/**
@@ -228,8 +230,12 @@ export const AgentStore = sessionsPlugin.local("store", {
 		 * `archived`, the one place it is kept (A's lists split by it, the worker follows it).
 		 */
 		archive: method(obj({ agentThing: AgentThingId, conversation: ConversationKey, archived: bool() })),
-		/** Clears the session's stand-in name: its first message named it, or found it renamed (`first-message-name.ts`). */
-		named: method(obj({ agentThing: AgentThingId })),
+		/** Remembers the name we gave the session (`first-message-name.ts`), in place of its stand-in. */
+		named: method(obj({ agentThing: AgentThingId, automaticName: str() })),
+		/** Forgets our name `was`, stand-in or remembered: somebody chose another. A newer one of ours stays. */
+		nameTaken: method(obj({ agentThing: AgentThingId, was: str() })),
+		/** Sets the session's description for lists. */
+		describe: method(obj({ agentThing: AgentThingId, description: str({ max: 200 }) })),
 		/** Sets a conversation's own compaction (`null`: cleared). */
 		setCompaction: method(
 			obj({ agentThing: AgentThingId, conversation: ConversationKey, compaction: CompactionOrNull }),
@@ -570,8 +576,20 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					},
 					ctx,
 				),
-			named: ({ agentThing }, ctx) =>
-				onRow(agentThing, async (tx) => tx.update(agents, { agentThing }, { standIn: "" }), ctx),
+			named: ({ agentThing, automaticName }, ctx) =>
+				onRow(agentThing, async (tx) => tx.update(agents, { agentThing }, { standIn: "", automaticName }), ctx),
+			nameTaken: ({ agentThing, was }, ctx) =>
+				onRow(
+					agentThing,
+					async (tx, row) => {
+						// Only the name that was compared: an overlapping rename of ours may have stored a newer one.
+						if ((row.automaticName ?? row.standIn) !== was) return;
+						tx.update(agents, { agentThing }, { standIn: "", automaticName: undefined });
+					},
+					ctx,
+				),
+			describe: ({ agentThing, description }, ctx) =>
+				onRow(agentThing, async (tx) => tx.update(agents, { agentThing }, { description }), ctx),
 			setCompaction: ({ agentThing, conversation, compaction }, ctx) =>
 				onRow(
 					agentThing,

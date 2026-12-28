@@ -3637,8 +3637,8 @@ const RENAME: readonly Mutation[] = [
 	{
 		rule: "the first-message naming keeps a name an agent gave first",
 		file: "plugins/sessions/first-message-name.ts",
-		find: "if (ref.info.value.name === row.standIn) await",
-		replace: "await",
+		find: "rename.setName({ name, was }, server)",
+		replace: "rename.setName({ name }, server)",
 		tests: ["plugins/harness/test/rename-tool.test.ts"],
 	},
 ];
@@ -6906,11 +6906,17 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: ["test/things/archived-lists.test.ts"],
 	},
 	{
+		rule: "the workspace name comparison happens in the write",
+		file: "src/things/tree.ts",
+		find: " || (was !== undefined && line.name !== was)",
+		replace: "",
+		tests: ["plugins/sessions/test/own-agent.test.ts"],
+	},
+	{
 		rule: "renameWorkspace and setWorkspaceView refuse no workspace as an archived one, by the write's check",
 		file: "src/things/tree.ts",
-		find: "\t\tif ((await tx.get(this.#t.workspaces, { workspace })) !== undefined) {\n\t\t\ttx.update(this.#t.workspaces, { workspace }, { name, sort: foldName(name) });\n\t\t}\n",
-		replace:
-			'\t\tif ((await tx.get(this.#t.workspaces, { workspace })) === undefined) throw invalid("args", "things: no thing");\n\t\ttx.update(this.#t.workspaces, { workspace }, { name, sort: foldName(name) });\n',
+		find: "if (line === undefined || (was !== undefined && line.name !== was)) return false;",
+		replace: 'if (line === undefined) throw invalid("args", "things: no thing");',
 		tests: [WORKSPACE_OBJECT],
 	},
 	{

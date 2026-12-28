@@ -9,6 +9,7 @@ import type { EntryId } from "@earendil-works/pi-durable";
 import {
 	type ColumnsOf,
 	EpochMs,
+	evolveTable,
 	FolderColumn,
 	int,
 	json,
@@ -71,7 +72,7 @@ export const StoredLocationOrNull = union([StoredLocation, nul()]);
  * over the top-level conversations, and the next wake (`NO_TIME`: none); `pending`, the start pass's index column: 1
  * while `busy > 0`, the session is active or a wake is set, else 0.
  */
-export const Agents = sessionsPlugin.table("agents", {
+export const AgentsV1 = sessionsPlugin.table("agents", {
 	version: 1,
 	columns: {
 		agentThing: AgentThingId,
@@ -101,6 +102,9 @@ export const Agents = sessionsPlugin.table("agents", {
 		by_provider: ["provider", "session", "agentThing"],
 	},
 });
+
+/** Only names we wrote are replaceable. Missing on old rows means keep the name. */
+export const Agents = evolveTable(AgentsV1, (t) => t.add("automaticName", opt(str())).add("description", opt(str())));
 
 /** An agent thing's row as stored (see `Agents`). */
 export type AgentLine = RowOf<ColumnsOf<typeof Agents>>;

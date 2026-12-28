@@ -48,6 +48,7 @@ type FactsSource = {
 	readonly busy: number;
 	readonly answeredAt: EpochMs;
 	readonly main: ConversationKey;
+	readonly description?: string;
 };
 
 /**
@@ -62,7 +63,14 @@ export function factsOf(row: FactsSource): Facts {
 	return {
 		touchedAt: row.lastMessageAt || row.createdAt,
 		attention,
-		summary: { run: run.kind, ...(reason === undefined ? {} : { reason }), busy, answeredAt, main },
+		summary: {
+			run: run.kind,
+			...(reason === undefined ? {} : { reason }),
+			busy,
+			answeredAt,
+			main,
+			...(row.description === undefined ? {} : { description: row.description }),
+		},
 	};
 }
 
@@ -78,7 +86,8 @@ function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
 		a.reason === b.reason &&
 		a.busy === b.busy &&
 		a.answeredAt === b.answeredAt &&
-		a.main === b.main
+		a.main === b.main &&
+		a.description === b.description
 	);
 }
 
