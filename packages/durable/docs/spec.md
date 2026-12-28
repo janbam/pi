@@ -5696,7 +5696,7 @@ type GenerationCheckpoint =
   | {
       phase: "prepare";
       attempt: number;
-      /** The blocking compaction this generation waited for; it starts no other compaction. */
+      /** The blocking compaction this generation waited for; the threshold starts no other. */
       compacted?: TaskId<CompactionResult>;
       /** Error text of the overflow that started `compacted`; checked once when `prepare` resumes. */
       overflow?: string;
@@ -5883,13 +5883,15 @@ The run's inputs live in `pi.live.run`, not in the task input.
     entry and starts the tool round described below, moving to `waiting` in the
     `tools` phase. A `toolUse` message without calls is classified like `stop`.
   - `error` that pi-ai `isContextOverflow()` recognizes, while the
-    compaction policy (section 8.7) is enabled, `compacted` is absent, and range selection finds a cut:
+    compaction policy (section 8.7) is enabled, `compacted` is absent or
+    completed without an `entryId` (a declined threshold compaction doesn't use
+    up the recovery), and range selection finds a cut:
     the commit appends the error entry, removes `generation`, creates a
     compaction owned by the generation with reason `overflow`, adds its status,
     and commits `waiting` on it with `allSettled` and checkpoint `{ phase:
     "prepare", attempt, compacted, overflow }`; the recovery request does not
     count against the retry policy. Any other overflow,
-    including a second one, is never retried and fails like the non-retryable
+    including one after a compaction that placed its summary, is never retried and fails like the non-retryable
     errors below. A `stop` or `length` response is never classified as overflow;
     the next threshold check handles silent overflow.
   - `error` that `isRetryableAssistantError()` accepts while the settings'
