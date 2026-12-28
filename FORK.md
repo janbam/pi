@@ -91,6 +91,14 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 
 **At a merge** Keep the offer before Durable and the response in both the menu and slash command. AgentConversation v2 returns null for normal compaction.
 
+## Overflow recovery after a declined compaction
+
+**Promises** In Durable's generation, only a compaction that placed its summary uses up a request's one overflow recovery. A threshold compaction a `beforeCompact` hook declined doesn't, and isn't asked again for that request.
+
+**Used by** seatbelt.
+
+**At a merge** Keep `compacted` through a decline and look at its outcome in `classify`; dropping it in `prepare` would ask the hook again at every retry.
+
 ## Retired
 
 - #86, pinned semver and Vite: upstream has the same versions since 1.12.0.

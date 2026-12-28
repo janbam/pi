@@ -75,7 +75,7 @@ export type GenerationCheckpoint =
 	| {
 			phase: "prepare";
 			attempt: number;
-			/** The blocking compaction this generation waited for; it starts no other compaction (spec §8.3). */
+			/** The blocking compaction this generation waited for; the threshold starts no other (spec §8.3). */
 			compacted?: TaskId<CompactionResult>;
 			/** Error text of the overflow that started `compacted`; checked once when `prepare` resumes. */
 			overflow?: string;
@@ -882,10 +882,12 @@ async function classify(
 	// The retry and compaction policies govern the next attempt, so they are read now rather than pinned at preparation.
 	const settings = runtime.settings;
 	const overflow = message.stopReason === "error" && isContextOverflow(message);
+	// One recovery per request, used up only by a compaction that shortened the context. A declined threshold compaction
+	// stays in `compacted`, so a retry doesn't ask for it again, but must not cost the request its recovery.
+	const [earlier] = overflow && compacted !== undefined ? await runtime.outcomes([compacted], context) : [];
+	const shortened = earlier?.status === "completed" && earlier.result.entryId !== undefined;
 	const compaction =
-		overflow && compacted === undefined
-			? compactionPolicy(settings, ref, (await runtime.agent(context)).compaction)
-			: undefined;
+		overflow && !shortened ? compactionPolicy(settings, ref, (await runtime.agent(context)).compaction) : undefined;
 	if (compaction?.enabled === true) {
 		const view = await runtime.context(conversationId, context, { at: cutoff });
 		if (selectCut(view, compaction.keepRecentTokens) !== undefined) {

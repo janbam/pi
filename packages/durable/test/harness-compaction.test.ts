@@ -1281,6 +1281,27 @@ describe("overflow compaction", () => {
 		await chat.harness.close(context);
 	});
 
+	it("recovers from an overflow after a declined threshold compaction, once", async () => {
+		const chat = await open({ contextWindow: 1000 });
+		await history(chat);
+		chat.setup.settings.compaction = BLOCKING;
+		const asked: string[] = [];
+		addHooks(chat.setup.registry, CompactionTask, {
+			beforeCompact: ({ reason }) => {
+				asked.push(reason);
+				return reason === "threshold" ? { kind: "decline" } : undefined;
+			},
+		});
+		chat.faux.summaries.push(summary());
+		// The retry in between is the same request: it asks for no second threshold compaction.
+		chat.faux.agent.push(failure("overloaded"), failure(OVERFLOW));
+		await turn(chat, text("u4", 200), "fits");
+		expect(asked).toEqual(["threshold", "overflow"]);
+		expect((await kinds(chat.root)).filter((kind) => kind === "pi.compaction")).toHaveLength(1);
+		expect(userText(chat.faux.agentRequests.at(-1)!.messages[1])).toContain("SUMMARY");
+		await chat.harness.close(context);
+	});
+
 	it("fails a second overflow with its error entry", async () => {
 		const chat = await open();
 		await history(chat);
