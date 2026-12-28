@@ -14,6 +14,7 @@ import { mergeThinking } from "./define.ts";
 import { applyClaudeFamilyRules } from "./families/anthropic.ts";
 import { applyDeepSeekCompatRules, applyDeepSeekFamilyRules } from "./families/deepseek.ts";
 import { applyGlmFamilyRules } from "./families/glm.ts";
+import { applyGoogleFamilyRules } from "./families/google.ts";
 import { applyOpenAiFamilyRules } from "./families/openai.ts";
 import { getEffortThinkingLevelMap } from "./reasoning.ts";
 import type { CatalogSources } from "./sources/index.ts";
@@ -145,6 +146,7 @@ export function buildCatalog(
 			applyClaudeFamilyRules(model, ctx);
 			applyDeepSeekFamilyRules(model);
 			applyGlmFamilyRules(model);
+			applyGoogleFamilyRules(model);
 		}
 		for (const model of chat) definition.finalize?.(model, ctx);
 		for (const model of chat) {
