@@ -283,13 +283,20 @@ const SessionDeliveryFields = { request: RequestId, ...OrdinaryOriginFields };
 /** How a request settled, as its deliveries say it. */
 export const SettlementStatus = oneOf("resolved", "declined", "expired", "closed");
 
-/** Question's delivery: its entry when raised, its checked answer when settled. */
+/** How much of a question its settlement repeats: enough to know which one, as the whole is on the request. */
+export const REPLY_QUESTION_MAX = 400;
+
+/**
+ * Question's delivery: its entry when raised; when settled its checked answer and the question's beginning, so that the
+ * reply says what it answers wherever it is read later, also on a version of the session the question isn't on.
+ */
 export const QuestionDelivery = union([
 	obj({ ...SessionDeliveryFields, kind: lit("raised") }),
 	obj({
 		...SessionDeliveryFields,
 		kind: lit("settled"),
 		status: SettlementStatus,
+		question: opt(str({ max: REPLY_QUESTION_MAX })),
 		answer: opt(QuestionAnswer),
 	}),
 ]);

@@ -383,7 +383,7 @@ server: its `send` is `SessionHarness.submit` with the author the server code de
   `name` and, for a concrete kind, any known public Make fields in `input`. Each supplied field must match its full
   schema. The request stores suggestions, so keep credentials and sign-in handles out. The person reviews and edits
   the form before submitting. Each ask returns `{ request, status }` immediately. A Question's checked
-  answer goes to the asking conversation and is visible to anyone with transcript Read. An elevation ask and Make send
+  answer goes, with the question's first 400 characters, to the asking conversation and is visible to anyone with transcript Read. An elevation ask and Make send
   only a status update; the agent checks its current roles or reachable things through the ordinary lists. Settlement can
   reach an active run as steering. `__requests({ closed?, after?, limit? })` lists session requests, and
   `__requests({ request })` reads one by id. Both return only ids, types, statuses and dates.

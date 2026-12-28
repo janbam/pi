@@ -42,7 +42,7 @@ const things = plugin("pi.things");
 const requestFields = { request: str<RequestId>({ min: 1 }), toolCall: str({ min: 1, max: 400 }) };
 const StoredAsk = obj(requestFields);
 const Status = oneOf("resolved", "declined", "expired", "closed");
-const StoredReply = obj({ ...requestFields, status: Status, answer: opt(Question.answer) });
+const StoredReply = obj({ ...requestFields, status: Status, question: opt(str()), answer: opt(Question.answer) });
 const StoredStatus = obj({ request: requestFields.request, status: Status });
 // An elevation's end as the sessions worker stores it: where it held, why it ended, who took it back (a name).
 const StoredElevationEnd = obj({
