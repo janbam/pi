@@ -1,6 +1,6 @@
 # What this fork does differently
 
-For whoever merges `earendil-works/pi` into `janbam/pi:roam`. Each entry is a difference that is live now: what it has to keep doing, and what in upstream's changes could break it without a conflict. What changed and why is in the PR (`gh pr view <n> --repo janbam/pi`), not here.
+For whoever merges `earendil-works/pi` into `janbam/pi`, branch `main`. Each entry is a difference that is live now: what it has to keep doing, and what in upstream's changes could break it without a conflict. What changed and why is in the PR (`gh pr view <n> --repo janbam/pi`), not here.
 
 A PR that adds, changes or drops a difference changes this file too. A dropped one leaves its section and gets a line under "Retired". This lists the PRs the file doesn't know (none is right):
 
