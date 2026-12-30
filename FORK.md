@@ -128,7 +128,7 @@ A range only guards installs and updates. A plugin already installed is still lo
 
 **At a merge** Keep `compacted` through a decline and look at its outcome in `classify`; dropping it in `prepare` would ask the hook again at every retry.
 
-## Usage log (#99)
+## Usage log (#99, #100)
 
 **Promises** pi-ai's `Models` appends one record per finished chat, image or classifier request to `~/.local/share/pi-ai/usage.jsonl`, so also for compactions, prompt cache refreshes and tools' own model calls. `usageLabel`, on `createModels` and per request, names who asked; a session's requests are `pi-roam`. The label never reaches a provider. It is not `identity`, which is what providers see.
 
@@ -136,8 +136,8 @@ A range only guards installs and updates. A plugin already installed is still lo
 
 **At a merge**
 
-- Classic Pi writes the same file: keep the records as they are, with the label under the key `clientId`.
-- Provider and model come from the result. The requested model carries the thing's id in Roam, which says nothing to a reader of the log. A request that failed before it was sent still has that id, and no tokens.
+- Classic Pi writes the same file: keep the records as they are, with the label under the key `clientId`. `requestedProvider` is ours alone.
+- `provider` and `model` come from the result, `requestedProvider` from the requested model: in Roam the model provider thing's id, which alone tells two endpoints or accounts of one kind apart. A request that failed before it was sent has that id in both, and no tokens.
 - A new way to call a model in `Models` has to log its result and drop `usageLabel` before the provider gets the options. A new place that makes the `Models` a session's requests go through needs the label (`AgentParts`; prompt cache refreshes have `Models` of their own and label each request in `cache-warming.ts`).
 - A new test suite that makes requests needs `PI_AI_USAGE_LOG=0`; else its faux answers land in the real log.
 

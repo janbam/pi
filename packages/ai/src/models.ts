@@ -1082,7 +1082,7 @@ class ModelsImpl implements MutableModels {
 		} catch (error) {
 			result = imageErrorResult(model, error, options?.signal?.aborted);
 		}
-		logModelUsage(result, options?.usageLabel ?? this.usageLabel);
+		logModelUsage(model.provider, result, options?.usageLabel ?? this.usageLabel);
 		return result;
 	}
 
@@ -1104,7 +1104,7 @@ class ModelsImpl implements MutableModels {
 		} catch (error) {
 			result = classifierErrorResult(model, error, options?.signal?.aborted);
 		}
-		logModelUsage(result, options?.usageLabel ?? this.usageLabel);
+		logModelUsage(model.provider, result, options?.usageLabel ?? this.usageLabel);
 		return result;
 	}
 }
