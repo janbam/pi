@@ -89,7 +89,7 @@ A range only guards installs and updates. A plugin already installed is still lo
 
 **At a merge** It relies on a run's `phase` being `idle` once the conversation's run ended, and on every response starting warming anew. If upstream gives a way to stop warming per session, take that and move the plugin there.
 
-## Moving main on the worker and revealing a step
+## Moving main on the worker and revealing a step (#93, #96)
 
 **Promises**
 
@@ -104,7 +104,7 @@ A range only guards installs and updates. A plugin already installed is still lo
 - Durable's `transferInbox` preserves submission ids, not their order: use queue order and update the conversation/request index when moving submissions. `markTaskAborted` signals on commit without waiting for a tool.
 - Match new folded rows in `findRevealTarget` and open them through `RevealOpener` or `RowView`'s `expand`.
 
-## Session descriptions and conditional renames
+## Session descriptions and conditional renames (#94)
 
 **Promises** Workspace.setName checks an optional was in the rename transaction. SessionDescription.set can replace only a matching automatic name. SessionSummary.description carries the text even when the name stays.
 
@@ -112,7 +112,7 @@ A range only guards installs and updates. A plugin already installed is still lo
 
 **At a merge** Keep the Agents v1 to v2 migration and SessionSummary v2; never infer an automatic name for an old row. The Workspaces table is unchanged.
 
-## Hand compaction responder
+## Hand compaction responder (#94)
 
 **Promises** HandCompaction offers a person’s request to a worker plugin before Durable makes a task. A decline keeps normal compaction. The composer reports delivery and repeats.
 
@@ -120,7 +120,7 @@ A range only guards installs and updates. A plugin already installed is still lo
 
 **At a merge** Keep the offer before Durable and the response in both the menu and slash command. AgentConversation v2 returns null for normal compaction.
 
-## Overflow recovery after a declined compaction
+## Overflow recovery after a declined compaction (#95)
 
 **Promises** In Durable's generation, only a compaction that placed its summary uses up a request's one overflow recovery. A threshold compaction a `beforeCompact` hook declined doesn't, and isn't asked again for that request.
 
