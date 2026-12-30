@@ -8,7 +8,7 @@ A PR that adds, changes or drops a difference changes this file too, and raises 
 git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | tr -d '()' | while read -r pr; do grep -qE "$pr\b" FORK.md || echo "$pr"; done
 ```
 
-## The fork's version
+## The fork's version (#98)
 
 **Upstream's version with one more number, ours:** `1.12.0.1` is our first version on upstream 1.12.0. It lives in `apps/roam/src/api/v1/janbam-fork.ts`. npm knows only three numbers, so the same version is written three ways:
 
