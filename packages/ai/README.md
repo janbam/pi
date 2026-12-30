@@ -1229,7 +1229,7 @@ Telemetry does not record prompts, generated text, reasoning content, or argumen
 
 ## Usage Log
 
-In Node.js and Bun, the `Models` of `createModels()` and `builtinModels()` append one JSON line per finished chat, image or classifier request to `~/.local/share/pi-ai/usage.jsonl`, also for requests an app keeps no transcript of. A record holds the time, provider, model, response id, stop reason and token counts, never prompts, content, headers, costs or error text. The provider and model are the ones the result names. A deferred response is logged with its final result, not while it is pending; a poll that fails is logged as a failure of its own. A request that failed or was stopped is logged too. `usage` is missing when the service reports no token counts.
+In Node.js and Bun, the `Models` of `createModels()` and `builtinModels()` append one JSON line per finished chat, image or classifier request to `~/.local/share/pi-ai/usage.jsonl`, also for requests an app keeps no transcript of. A record holds the time, provider, model, response id, stop reason and token counts, never prompts, content, headers, costs or error text. `provider` and `model` are the ones the result names. `requestedProvider` is the provider of the model the app asked for: it differs where an app registers a provider under an id of its own, for example to tell two accounts apart. A deferred response is logged with its final result, not while it is pending; a poll that fails is logged as a failure of its own. A request that failed or was stopped is logged too. `usage` is missing when the service reports no token counts.
 
 `usageLabel` says which app or feature a request was for, as an instance default and per request:
 

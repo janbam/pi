@@ -14,7 +14,7 @@ export const FORK = {
 	/** Upstream's version: `package.json`'s, which only a merge changes. */
 	upstream: "1.12.0",
 	/** Our changes on that upstream version, from 1. */
-	number: 2,
+	number: 3,
 	/** The upstream commit last merged, as `git describe` names it from the release before it. */
 	base: "v1.12.0-54-g8af3093bee",
 } as const;

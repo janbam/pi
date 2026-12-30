@@ -135,6 +135,7 @@ describe("AI telemetry", () => {
 				observedAt: expect.any(Number),
 				clientId: "first-app",
 				provider: "test",
+				requestedProvider: "test",
 				model: "model",
 				responseModel: "reported",
 				responseId: "response",
@@ -250,11 +251,17 @@ describe("AI telemetry", () => {
 				expect(records).toEqual([
 					expect.objectContaining({
 						clientId: "ext",
+						requestedProvider: "test",
 						model: "painter",
 						stopReason: "stop",
 						usage: expect.objectContaining({ input: 5, output: 6 }),
 					}),
-					expect.objectContaining({ clientId: "host", model: "judge", stopReason: "stop" }),
+					expect.objectContaining({
+						clientId: "host",
+						requestedProvider: "test",
+						model: "judge",
+						stopReason: "stop",
+					}),
 				]);
 				expect(records[1]).not.toHaveProperty("usage");
 			});

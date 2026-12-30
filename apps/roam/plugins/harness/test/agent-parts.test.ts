@@ -573,7 +573,7 @@ describe("providers, environments, readiness", () => {
 		assert.deepEqual(parts.models.getProviders(), []);
 	});
 
-	it("logs a session's requests as pi-roam, under the provider that answered, not the thing's id", async (t) => {
+	it("logs a session's requests as pi-roam, with the provider that answered and the thing asked", async (t) => {
 		// The log is written below the home: this case's own.
 		const kept = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PI_AI_USAGE_LOG: "0" };
 		const home = await mkdtemp(join(tmpdir(), "pi-roam-usage-"));
@@ -597,10 +597,17 @@ describe("providers, environments, readiness", () => {
 		await new Promise((resolve) => setImmediate(resolve));
 		const lines = (await readFile(join(home, ".local/share/pi-ai/usage.jsonl"), "utf8")).trim().split("\n");
 		assert.deepEqual(
-			lines.map((line) => JSON.parse(line)).map(({ clientId, provider, model }) => ({ clientId, provider, model })),
+			lines
+				.map((line) => JSON.parse(line))
+				.map(({ clientId, provider, requestedProvider, model }) => ({
+					clientId,
+					provider,
+					requestedProvider,
+					model,
+				})),
 			[
-				{ clientId: "pi-roam", provider: "openai", model: "m" },
-				{ clientId: "pi-roam-titles", provider: "openai", model: "m" },
+				{ clientId: "pi-roam", provider: "openai", requestedProvider: "thing-1", model: "m" },
+				{ clientId: "pi-roam-titles", provider: "openai", requestedProvider: "thing-1", model: "m" },
 			],
 		);
 	});

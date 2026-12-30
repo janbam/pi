@@ -138,17 +138,19 @@ export interface UsageLogResult {
 
 /**
  * Appends one record of a finished model request to this machine's usage log (`~/.local/share/pi-ai/usage.jsonl`),
- * marked with `usageLabel`. Only Node and Bun write it; `PI_AI_USAGE_LOG=0` turns it off. Never throws.
+ * marked with `usageLabel`; `requestedProvider` is the requested model's provider. Only Node and Bun write it;
+ * `PI_AI_USAGE_LOG=0` turns it off. Never throws.
  */
-export function logModelUsage(result: UsageLogResult, usageLabel: string | undefined): void {
+export function logModelUsage(requestedProvider: string, result: UsageLogResult, usageLabel: string | undefined): void {
 	if (typeof process === "undefined" || !process.getBuiltinModule || process.env.PI_AI_USAGE_LOG === "0") return;
 	// A deferred response counts once, at the poll that brings its final result.
 	if (result.stopReason === "pending" || result.stopReason === "deferred") return;
 
 	try {
 		const { usage } = result;
-		// Name each field: a result also carries content and error text, which must stay out of the log. The provider and
-		// model are the result's, since an app may know the provider by an id of its own (Pi Roam: a thing's id).
+		// Name each field: a result also carries content and error text, which must stay out of the log. An app may know a
+		// provider by an id of its own (Pi Roam: a thing's id), so both names count: the result's says what kind of
+		// provider answered, the requested one which of the configured ones, so which account paid.
 		const record = {
 			id: process.getBuiltinModule("node:crypto").randomUUID(),
 			timestamp: result.timestamp,
@@ -157,6 +159,7 @@ export function logModelUsage(result: UsageLogResult, usageLabel: string | undef
 			// another form is left out, the record kept.
 			clientId: usageLabel !== undefined && USAGE_LABEL.test(usageLabel) ? usageLabel : undefined,
 			provider: result.provider,
+			requestedProvider,
 			model: result.model,
 			responseModel: result.responseModel,
 			responseId: result.responseId,
@@ -254,7 +257,7 @@ export function observeModelRequest(
 		},
 		onResult(message) {
 			if (message) {
-				logModelUsage(message, options?.usageLabel ?? defaultUsageLabel);
+				logModelUsage(requestedModel.provider, message, options?.usageLabel ?? defaultUsageLabel);
 				span.setAttributes({
 					stop: message.stopReason,
 					"usage.input": message.usage.input,
