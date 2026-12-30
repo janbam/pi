@@ -138,7 +138,8 @@ export interface UsageLogResult {
 
 /**
  * Appends one record of a finished model request to this machine's usage log (`~/.local/share/pi-ai/usage.jsonl`),
- * marked with `usageLabel`; `requestedProvider` is the requested model's provider. Only Node and Bun write it; `PI_AI_USAGE_LOG=0` turns it off. Never throws.
+ * marked with `usageLabel`; `requestedProvider` is the requested model's provider. Only Node and Bun write it;
+ * `PI_AI_USAGE_LOG=0` turns it off. Never throws.
  */
 export function logModelUsage(requestedProvider: string, result: UsageLogResult, usageLabel: string | undefined): void {
 	if (typeof process === "undefined" || !process.getBuiltinModule || process.env.PI_AI_USAGE_LOG === "0") return;
