@@ -1229,7 +1229,7 @@ Telemetry does not record prompts, generated text, reasoning content, or argumen
 
 ## Usage Log
 
-In Node.js and Bun, `Models` appends one JSON line per finished chat, image or classifier request to `~/.local/share/pi-ai/usage.jsonl`, also for requests an app keeps no transcript of. A record holds the time, provider, model, response id, stop reason and token counts, never prompts, content, headers, costs or error text. The provider and model are the ones the result names. A deferred response is logged once, with its final result. A request that failed or was stopped is logged too. `usage` is missing when the service reports no token counts.
+In Node.js and Bun, the `Models` of `createModels()` and `builtinModels()` append one JSON line per finished chat, image or classifier request to `~/.local/share/pi-ai/usage.jsonl`, also for requests an app keeps no transcript of. A record holds the time, provider, model, response id, stop reason and token counts, never prompts, content, headers, costs or error text. The provider and model are the ones the result names. A deferred response is logged with its final result, not while it is pending; a poll that fails is logged as a failure of its own. A request that failed or was stopped is logged too. `usage` is missing when the service reports no token counts.
 
 `usageLabel` says which app or feature a request was for, as an instance default and per request:
 
@@ -1240,7 +1240,7 @@ await models.completeSimple(model, context, { usageLabel: 'my-app-titles' });
 
 A label is 1 to 64 lowercase ASCII letters, digits or hyphens, starting with a letter; the record of a request without a valid one has none. The log calls it `clientId`, a name its readers rely on. It stays on this machine and is unrelated to [`identity`](#client-identity), which is what providers see.
 
-Set `PI_AI_USAGE_LOG=0` to turn the log off, for example in tests. A failed write warns once per process and never fails the request. Direct provider/API calls are not logged.
+Set `PI_AI_USAGE_LOG=0` to turn the log off, for example in tests. A failed write warns once per process and never fails the request. Direct provider/API calls and other implementations of `Models`, such as the coding agent's `ModelRuntime`, are not logged.
 
 ## Error Handling
 

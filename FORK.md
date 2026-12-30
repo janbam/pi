@@ -137,7 +137,7 @@ A range only guards installs and updates. A plugin already installed is still lo
 **At a merge**
 
 - Classic Pi writes the same file: keep the records as they are, with the label under the key `clientId`.
-- Provider and model come from the result. The requested model carries the thing's id in Roam, which says nothing to a reader of the log.
+- Provider and model come from the result. The requested model carries the thing's id in Roam, which says nothing to a reader of the log. A request that failed before it was sent still has that id, and no tokens.
 - A new way to call a model in `Models` has to log its result and drop `usageLabel` before the provider gets the options. A new place that makes the `Models` a session's requests go through needs the label (`AgentParts`; prompt cache refreshes have `Models` of their own and label each request in `cache-warming.ts`).
 - A new test suite that makes requests needs `PI_AI_USAGE_LOG=0`; else its faux answers land in the real log.
 
