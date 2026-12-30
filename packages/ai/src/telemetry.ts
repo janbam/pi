@@ -9,7 +9,7 @@ import {
 	type TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
 import type { LazyStreamObserver } from "./api/lazy.ts";
-import type { Api, Model } from "./types.ts";
+import type { Api, Model, Usage } from "./types.ts";
 import { ownedSlice } from "./utils/text.ts";
 
 const provider = { type: "string", description: "Provider identifier.", required: true } as const;
@@ -118,10 +118,84 @@ function createInstruments(adapter: TelemetryMetrics) {
 
 const instrumentCache = new WeakMap<TelemetryMetrics, ReturnType<typeof createInstruments>>();
 
+/** A usage label as the log keeps it: 1 to 64 lowercase letters, digits or hyphens, a letter first. */
+const USAGE_LABEL = /^[a-z][a-z0-9-]{0,63}$/;
+
+/** Whether this process already said that it can't write the usage log. */
+let warnedAboutUsageLog = false;
+
+/** What the usage log reads of a finished chat, image or classifier result. */
+export interface UsageLogResult {
+	timestamp: number;
+	provider: string;
+	model: string;
+	stopReason: string;
+	responseModel?: string;
+	responseId?: string;
+	/** Absent when the service reports no token counts; its record then has none either. */
+	usage?: Usage;
+}
+
+/**
+ * Appends one record of a finished model request to this machine's usage log (`~/.local/share/pi-ai/usage.jsonl`),
+ * marked with `usageLabel`. Only Node and Bun write it; `PI_AI_USAGE_LOG=0` turns it off. Never throws.
+ */
+export function logModelUsage(result: UsageLogResult, usageLabel: string | undefined): void {
+	if (typeof process === "undefined" || !process.getBuiltinModule || process.env.PI_AI_USAGE_LOG === "0") return;
+	// A deferred response counts once, at the poll that brings its final result.
+	if (result.stopReason === "pending" || result.stopReason === "deferred") return;
+
+	try {
+		const { usage } = result;
+		// Name each field: a result also carries content and error text, which must stay out of the log. The provider and
+		// model are the result's, since an app may know the provider by an id of its own (Pi Roam: a thing's id).
+		const record = {
+			id: process.getBuiltinModule("node:crypto").randomUUID(),
+			timestamp: result.timestamp,
+			observedAt: Date.now(),
+			// The file's own name for the label: Classic Pi writes the same file, and its readers know this key. A label of
+			// another form is left out, the record kept.
+			clientId: usageLabel !== undefined && USAGE_LABEL.test(usageLabel) ? usageLabel : undefined,
+			provider: result.provider,
+			model: result.model,
+			responseModel: result.responseModel,
+			responseId: result.responseId,
+			stopReason: result.stopReason,
+			usage: usage && {
+				input: usage.input,
+				output: usage.output,
+				cacheRead: usage.cacheRead,
+				cacheWrite: usage.cacheWrite,
+				reasoning: usage.reasoning,
+				cacheWrite1h: usage.cacheWrite1h,
+			},
+		};
+
+		// One synchronous append per record: processes share the file, and a short-lived one may exit right after.
+		// Built-ins are asked for here, not imported, because browsers bundle this module.
+		const fs = process.getBuiltinModule("node:fs");
+		const { join } = process.getBuiltinModule("node:path");
+		const directory = join(process.getBuiltinModule("node:os").homedir(), ".local", "share", "pi-ai");
+		fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+		fs.appendFileSync(join(directory, "usage.jsonl"), `${JSON.stringify(record)}\n`, { mode: 0o600 });
+	} catch {
+		// The request succeeded and was paid for: a full disk must not turn it into an error. Say so once.
+		if (!warnedAboutUsageLog) {
+			warnedAboutUsageLog = true;
+			console.warn("pi-ai: could not append to the local usage log");
+		}
+	}
+}
+
+/**
+ * Observes one chat request or deferred poll of `Models`: its span, its metrics and its usage record, labelled with the
+ * request's `usageLabel`, else `defaultUsageLabel`.
+ */
 export function observeModelRequest(
 	requestedModel: Model<Api>,
-	options: { telemetry?: TelemetrySpan; reasoning?: unknown } | undefined,
+	options: { telemetry?: TelemetrySpan; reasoning?: unknown; usageLabel?: string } | undefined,
 	poll: boolean,
+	defaultUsageLabel?: string,
 ): LazyStreamObserver {
 	const started = performance.now();
 	const attributes = { provider: requestedModel.provider, model: requestedModel.id };
@@ -180,6 +254,7 @@ export function observeModelRequest(
 		},
 		onResult(message) {
 			if (message) {
+				logModelUsage(message, options?.usageLabel ?? defaultUsageLabel);
 				span.setAttributes({
 					stop: message.stopReason,
 					"usage.input": message.usage.input,

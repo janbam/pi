@@ -371,13 +371,12 @@ export class CacheWarming {
 		let message: AssistantMessage | undefined;
 		try {
 			const { model, messages, options } = run.request;
-			message = await this.#host
-				.models()
-				.completeSimple(
-					model,
-					{ messages: [...messages] },
-					getCacheWarmingRequestOptions(options ?? {}, run.controller.signal),
-				);
+			message = await this.#host.models().completeSimple(
+				model,
+				{ messages: [...messages] },
+				// In pi-ai's usage log a refresh is the session's request, as the one it repeats was (the harness's label).
+				{ ...getCacheWarmingRequestOptions(options ?? {}, run.controller.signal), usageLabel: "pi-roam" },
+			);
 		} catch (error) {
 			if (!run.controller.signal.aborted)
 				reportError("providers: a prompt cache refresh", error, BACKGROUND_CONTEXT);

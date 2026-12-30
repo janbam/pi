@@ -9,11 +9,15 @@
 // `Models`; environments and readiness from the parts; a withdrawn holding clears the kinds.
 
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import {
 	agentTool,
 	BACKGROUND_CONTEXT as context,
+	type Provider,
 	plugin,
 	type TableItem,
 	untilAborted,
@@ -26,6 +30,7 @@ import {
 	defineExtension,
 	defineTask,
 	type Extension,
+	fauxAssistantMessage,
 	fauxProvider,
 	hook,
 	type Registry,
@@ -566,6 +571,38 @@ describe("providers, environments, readiness", () => {
 		assert.notEqual(parts.models, before);
 		assert.equal(before.getProvider("one"), one.provider, "a running stream keeps the Models it took");
 		assert.deepEqual(parts.models.getProviders(), []);
+	});
+
+	it("logs a session's requests as pi-roam, under the provider that answered, not the thing's id", async (t) => {
+		// The log is written below the home: this case's own.
+		const kept = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PI_AI_USAGE_LOG: "0" };
+		const home = await mkdtemp(join(tmpdir(), "pi-roam-usage-"));
+		t.after(async () => {
+			for (const [name, value] of Object.entries(kept))
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			await rm(home, { recursive: true, force: true });
+		});
+		Object.assign(process.env, { HOME: home, USERPROFILE: home, PI_AI_USAGE_LOG: "1" });
+		const faux = fauxProvider({ provider: "openai", models: [{ id: "m" }] });
+		faux.setResponses([fauxAssistantMessage("a"), fauxAssistantMessage("b")]);
+		// As `heldProvider` does: registered under the thing's id, answering under pi-ai's provider id.
+		const model = { ...faux.getModel(), provider: "thing-1" };
+		const provider: Provider = { ...faux.provider, id: "thing-1", getModels: () => [model] };
+		const parts = agentParts();
+		parts.apply(holdingOf({}), tablesOf(partsOf({ a: () => ({ providers: [provider] }) }), NO_INTERFACES));
+		await parts.models.completeSimple(model, { messages: [] });
+		await parts.models.completeSimple(model, { messages: [] }, { usageLabel: "pi-roam-titles" });
+		// `result()` settles just before the stream's observer writes the record.
+		await new Promise((resolve) => setImmediate(resolve));
+		const lines = (await readFile(join(home, ".local/share/pi-ai/usage.jsonl"), "utf8")).trim().split("\n");
+		assert.deepEqual(
+			lines.map((line) => JSON.parse(line)).map(({ clientId, provider, model }) => ({ clientId, provider, model })),
+			[
+				{ clientId: "pi-roam", provider: "openai", model: "m" },
+				{ clientId: "pi-roam-titles", provider: "openai", model: "m" },
+			],
+		);
 	});
 
 	it("composes a new Models only when the installed kinds' providers change", () => {

@@ -13,6 +13,8 @@ export const ISOLATED = isolatedTestFiles(ROOT, ["test/**/*.{test,spec}.?(c|m)[j
 export const shared = defineConfig({
 	test: {
 		environment: "node",
+		// Synthetic requests stay out of the usage log of whoever runs the tests.
+		env: { PI_AI_USAGE_LOG: "0" },
 		// The hang guard of a case and of a hook, as the node:test suites' (--test-timeout=120000): no case races the
 		// machine's speed with a deadline of its own (ERNDL-1412: vitest's 5 s default failed code-mode restart cases in
 		// the gates with nothing wrong).

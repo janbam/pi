@@ -190,13 +190,16 @@ const NO_RESULT: HarnessPart = Object.freeze({});
 /** No tools. */
 const NO_TOOLS: readonly HarnessTool[] = Object.freeze([]);
 
+/** What a session's model requests are called in pi-ai's local usage log, unless a request names itself. */
+const USAGE_LABEL = "pi-roam";
+
 /** The agent's registry, models and environments over what it holds and the kinds' tools. */
 export class AgentParts {
 	readonly #installs: Installs;
 	readonly #effects: HarnessEffects;
 	/** The harness's context: effects run in a child of it, and it is aborted when the harness closes. */
 	readonly #context: Context;
-	#models: Models = createModels();
+	#models: Models = createModels({ usageLabel: USAGE_LABEL });
 	/** Told each new `Models` (the settings follower writes a model only once the models have it). */
 	readonly #composed: () => void;
 	/** What each slot gives, by slot, in the order of first install; a new map per apply that changed it. */
@@ -856,7 +859,7 @@ export class AgentParts {
 	 * refused (`Reports.refused`, for every slot that gave providers before or gives some now).
 	 */
 	#compose(composed: readonly (readonly [string, readonly Provider[]])[]): void {
-		const models = createModels();
+		const models = createModels({ usageLabel: USAGE_LABEL });
 		const taken = new Map<string, string>();
 		const refused = new Map<string, Map<string, unknown>>();
 		for (const [kind, providers] of composed) {
