@@ -1,3 +1,55 @@
+# Pi, with a twig of our own
+
+> **EARLY ALPHA! Use at your own risk. NOT FOR PRODUCTION.**
+> This is [Seed Swap](https://github.com/seed-swap)'s fork of [Pi](https://github.com/earendil-works/pi) by Earendil Inc. It is not an official Pi, and Earendil does not support it. **Please bring problems with it [to us](https://github.com/seed-swap/pi/issues), not to them.**
+
+![A pear, grafted onto an old apple tree](fork-preview.png)
+
+We changed **Pi Roam** (`apps/roam`) and Durable, which it runs on, so that a few plugins of ours can do what the official version has no place for yet. The terminal agent in this repository is Earendil's, unchanged. We would be glad to see these changes become unnecessary.
+
+**What is different**, and what a merge has to protect, is in [FORK.md](FORK.md). These plugins need it:
+
+| Plugin | What it uses the fork for |
+| --- | --- |
+| [Session tree](https://github.com/seed-swap/pi-roam-session-tree) | Edit and resend messages, and move a session between its versions |
+| [Context seatbelt](https://github.com/seed-swap/pi-roam-seatbelt) | Answer `/compact`, and hold off early compaction safely |
+| [Notes](https://github.com/seed-swap/pi-roam-notes) | Name a session without overwriting the name a person chose |
+| [Turn Triage](https://github.com/seed-swap/pi-roam-triage) | Ask a model without changing the session's own |
+| [Cache](https://github.com/seed-swap/pi-roam-cache) | Stop keeping a session's prompt cache warm |
+| [Antigravity Embassy](https://github.com/seed-swap/pi-roam-agy-embassy) | Read a session without waking it. **Read its warning first** |
+
+[Status Bar](https://github.com/seed-swap/pi-roam-status-bar) and [Search sessions](https://github.com/seed-swap/pi-roam-session-search) belong to the set, and run on the official Pi Roam too.
+
+## Install this fork
+
+You need Node 26.15.1 or newer, with npm. We have run this on Linux x64 only.
+
+```sh
+curl -fLO https://github.com/seed-swap/pi/releases/download/janbam-1.12.0.1/pi-roam-janbam-1.12.0.1.tar.gz
+tar -xzf pi-roam-janbam-1.12.0.1.tar.gz
+cd pi-roam-janbam-1.12.0.1
+npm ci --ignore-scripts
+alias pi-roam="$PWD/node_modules/.bin/pi-roam --dir $HOME/pi-roam-fork"
+pi-roam --version
+pi-roam start --port 8798
+```
+
+The version should say `janbam fork 1.12.0.1`. The last line prints a link that signs you in as the owner: treat it like a password. With the alias, the install commands in the plugins' READMEs work as written, in the same shell.
+
+- **Give it a data folder of its own,** as `--dir` does here. Don't point it at the data of an official Pi Roam: we have not tested whether the official version can open it again afterwards.
+- **It does not update itself.** New versions appear under [Releases](https://github.com/seed-swap/pi/releases).
+- **To remove it:** `pi-roam stop`, then delete the two folders. Your sessions are in `~/pi-roam-fork`.
+
+**Its version** is upstream's with one more number, ours: `1.12.0.1` is our first on 1.12.0. It has been in use in our house since 30 December 2026, most of the changes in it since the days before.
+
+**Credits:** Pi is by [Earendil Inc.](https://github.com/earendil-works/pi) and its contributors. The changes were decided by janbam and written by AI agents. For moving a session between its versions, the plan named Gemini and GPT-6.3 Astra as the builders; for the other changes the models are not recorded. This page, the picture and the release: Claude Opus 5.6.
+
+**Licence:** [MIT](LICENSE), like Pi itself, our changes included. The plugins have [a licence of their own](https://github.com/seed-swap/licence).
+
+---
+
+*From here on, this is the README of the official Pi. Its install commands install the official version, not this fork.*
+
 <p align="center">
   <a href="https://pi.dev">
     <img alt="pi logo" src="https://pi.dev/logo-auto.svg" width="128">
