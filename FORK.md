@@ -21,7 +21,7 @@ git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | 
 **When it moves**
 
 - A PR that changes what the fork offers, or merges upstream commits, raises the last number by one.
-- A merge that moves upstream's version sets `upstream` to it and starts the last number again at 1. 1.13.0.1 is later than 1.12.0.9.
+- A merge that moves upstream's version sets `upstream` to it and starts the last number again at 1. 1.13.0.1 is later than 1.12.0.9. Don't ask plugins for a version on an upstream prerelease: 1.13.0-rc.1 would count as later than 1.13.0.
 - Every merge sets `base`, the exact upstream commit. `test/janbam-fork.test.ts` fails while `upstream` or `base` is behind; nothing checks that `number` was raised.
 
 **What a plugin asks for**, as `peerDependencies["@earendil-works/pi-roam"]`:

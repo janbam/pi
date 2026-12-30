@@ -22,12 +22,13 @@ export type NpmOffer = { readonly name: string; readonly version: string; readon
 export function peerRangeFits(range: string, version: string): boolean {
 	const includePrerelease = { includePrerelease: true };
 	if (semver.satisfies(version, range, includePrerelease)) return true;
-	// Only a range naming the fork is judged by it: below every release, the fork's form would fit any `<1.12.0`.
+	// Only an alternative naming the fork is judged by it: below every release, the fork's form would fit any `<1.12.0`.
 	const { build = [] } = semver.parse(version) ?? {};
 	const [name, number] = build;
 	const fork = `0.0.0-${name}.`;
-	if (number === undefined || !range.includes(fork)) return false;
-	return semver.satisfies(`${fork}${upstreamVersion(version)}.${number}`, range, includePrerelease);
+	if (number === undefined) return false;
+	const asFork = `${fork}${upstreamVersion(version)}.${number}`;
+	return range.split("||").some((each) => each.includes(fork) && semver.satisfies(asFork, each, includePrerelease));
 }
 
 /** Upstream's version in `version`, a fork's or upstream's own: what a plugin that needs no fork asks for. */

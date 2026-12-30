@@ -60,6 +60,8 @@ describe("peerRangeFits on the fork", () => {
 		const range = "^1.14.0 || ^0.0.0-janbam.1.12.0.1";
 		fits(range, ["1.14.0", "1.12.0+janbam.1"]);
 		refuses(range, ["1.13.0"]);
+		// Each alternative by its own form: the fork's lies below every release, so `<1.12.0` must not see it.
+		refuses("<1.12.0 || ^0.0.0-janbam.1.13.0.1", ["1.12.0+janbam.1"]);
 	});
 });
 
