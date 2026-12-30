@@ -154,6 +154,12 @@ store: `pi:data` (`docs/data.md`) and the recipe "I want to change a kind after 
   (`"./contract": "./contract.ts"`), never an `own*.ts` (`pi:plugins` §1 "Your plugin's API is its contract files").
 - `@earendil-works/pi-roam` stays a peer (`^` the version you tested) and a dev dependency, never in `dependencies`, nor
   React, React DOM, Elanor or the other host packages: the running Pi's are the ones your plugin gets.
+- This Pi Roam is the fork `janbam/pi`. Ask for upstream's version (`"^1.12.0"`) unless the plugin uses something only
+  the fork has: it then installs on upstream and on the fork. One that does need the fork asks for the fork version that
+  brought it, `"^0.0.0-janbam.1.12.0.1"` (upstream 1.12.0, our change 1), and starts each facet using it with
+  `import "@earendil-works/pi-roam/v1/janbam-fork";`. Upstream refuses to install that range, and to build that import.
+  Its dev dependency is a release of the fork (`plugin new --release <folder>`), never npm's, which is upstream's.
+  `FORK.md` at the root of `janbam/pi` says what the fork adds; `pi-roam --version` which fork version runs.
 - The manifest's `version` equals `package.json`'s; `CHANGELOG.md` gets a `## [<version>]` heading per release (the
   Plugins page shows the newer entries as "What's new").
 - Change the npm `name` (a scope, `@acme/reading-list`) before the first publish: it plays no role in Pi Roam.

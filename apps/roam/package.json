@@ -52,6 +52,11 @@
 			"types": "./dist/src/api/v1/testing-register.d.ts",
 			"import": "./dist/src/api/v1/testing-register.js"
 		},
+		"./v1/janbam-fork": {
+			"source": "./src/api/v1/janbam-fork.ts",
+			"types": "./dist/src/api/v1/janbam-fork.d.ts",
+			"import": "./dist/src/api/v1/janbam-fork.js"
+		},
 		"./tsconfig.plugin.json": "./config/tsconfig.plugin.json",
 		"./biome.plugin.json": "./config/biome.plugin.json",
 		"./v1/server/*": {

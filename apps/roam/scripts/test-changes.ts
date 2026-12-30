@@ -214,6 +214,7 @@ const BASE_ENTRIES = new Set([
 	"testing",
 	"testing/component",
 	"testing/register",
+	"janbam-fork",
 ]);
 
 /**

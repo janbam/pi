@@ -13,7 +13,7 @@ import { KINDS } from "../app.ts";
 import { HOST_PACKAGES, hostDependencyIn } from "../host-packages.ts";
 import { type PluginLocation, pluginLocation, readPluginFile } from "../plugin-files.ts";
 import { pluginTsName, quoted, readManifest, reservedName } from "../plugin-manifest.ts";
-import { PI_ROAM_PACKAGE, peerRangeFits, piRoamPeerRange } from "../plugin-sources/versions.ts";
+import { PI_ROAM_PACKAGE, peerRangeFits, piRoamPeerRange, upstreamVersion } from "../plugin-sources/versions.ts";
 import { discoverOneRepository } from "../repository-discovery.ts";
 import { exposedFiles, type PackageFiles } from "./exports.ts";
 import { PI_ROAM_KEYWORD } from "./templates.ts";
@@ -221,12 +221,13 @@ async function checkPackage(
 	if (pkg === undefined) return;
 	if (pkg.type !== "module") findings.error(path, '"type": "module" is missing: plugins ship as ES modules');
 	const range = piRoamPeerRange(pkg);
-	if (range === undefined) findings.error(path, `peerDependencies needs "${PI_ROAM_PACKAGE}": "^${version}"`);
+	if (range === undefined)
+		findings.error(path, `peerDependencies needs "${PI_ROAM_PACKAGE}": "^${upstreamVersion(version)}"`);
 	else if (typeof range !== "string") findings.error(path, range.why);
 	else if (!peerRangeFits(range, version))
 		findings.error(
 			path,
-			`the ${PI_ROAM_PACKAGE} peer range ${range} doesn't admit Pi Roam ${version}: "^${version}"`,
+			`the ${PI_ROAM_PACKAGE} peer range ${range} doesn't admit Pi Roam ${version}: "^${upstreamVersion(version)}"`,
 		);
 	hostDependencies(path, pkg, findings);
 	// A workspace's install top installs its own dependencies too: no host package there either.

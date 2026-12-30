@@ -133,6 +133,14 @@ describe("the files", () => {
 		assert.match(nested.get("plugin.ts")!, /plugin\("acme\.counter\.rc-counter"\)/);
 	});
 
+	it("made on the fork, a plugin still asks for upstream's version", async () => {
+		const fork: PiRoamSource = { ...ROAM, version: "1.12.0+janbam.3" };
+		const names = { name: "acme.reading-list", title: "R", description: "D" };
+		const pkg = JSON.parse(repositoryFiles(names, fork, await recipe()).get("package.json")!);
+		assert.deepEqual(pkg.peerDependencies, { "@earendil-works/pi-roam": "^1.12.0" });
+		assert.equal(pkg.devDependencies["@earendil-works/pi-roam"], "1.12.0");
+	});
+
 	it("package.json: the manifest's description, the pi-roam-plugin keyword, MIT; peer ^version, dev dependency exact, the tool pins; a release's tarballs and overrides as they are", async () => {
 		const texts = await recipe();
 		const published = JSON.parse(

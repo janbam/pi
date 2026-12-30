@@ -9723,7 +9723,8 @@ reserved: a top folder so named in any other root is left out. A source holds re
 
 Versions are the base's (`semver`): a plugin package declares the versions of Pi Roam it runs on as the peer range of
 `@earendil-works/pi-roam` (a range that doesn't admit the running Pi's version, prereleases included, refuses the install;
-none is a warning). In `/v1`: `PluginSourceKey`, `SOURCE_TEXT_MAX` (4,096 characters: a source's text where it crosses a
+none is a warning). A plugin that needs this fork (`janbam/pi`) asks for a fork version there,
+`^0.0.0-janbam.<upstream>.<number>`, which upstream always refuses ([FORK.md](../../../FORK.md), "The fork's version"). In `/v1`: `PluginSourceKey`, `SOURCE_TEXT_MAX` (4,096 characters: a source's text where it crosses a
 wire), `SourceLayer` (`admin`, `file`, `app`), `Artifact` (what a source resolved to: an npm version, a git commit with
 the ref it came from, a folder) and `shownVersion` (an npm version, a git tag, or a short commit), `UpdateCheck`
 (`current`, `available` with a newer one this Pi can't run beside it, `blocked`, `failed`), `SourceOutcome` and

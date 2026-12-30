@@ -41,6 +41,7 @@ import type {
 	SourceRow,
 	UpdatesState,
 } from "@earendil-works/pi-roam/v1/control";
+import { FORK_LABEL } from "@earendil-works/pi-roam/v1/janbam-fork";
 import {
 	type AppProps,
 	ConfirmSheet,
@@ -264,6 +265,10 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 					</Heading>
 					<Text className={styles.status} data-chrome-plugins-status="">
 						{said}
+					</Text>
+					{/* Which Pi Roam a plugin's "needs Pi Roam" is judged against: names and numbers, so no translation. */}
+					<Text className={styles.status} data-chrome-plugins-fork="">
+						{FORK_LABEL}
 					</Text>
 				</div>
 			</div>

@@ -23,6 +23,7 @@
 			"@earendil-works/pi-roam/v1/testing": ["./src/api/v1/testing.ts"],
 			"@earendil-works/pi-roam/v1/testing/component": ["./src/api/v1/testing-component.ts"],
 			"@earendil-works/pi-roam/v1/testing/register": ["./src/api/v1/testing-register.ts"],
+			"@earendil-works/pi-roam/v1/janbam-fork": ["./src/api/v1/janbam-fork.ts"],
 			"@earendil-works/pi-roam/v1/server/*": ["./plugins/*/contract.server.ts"],
 			"@earendil-works/pi-roam/v1/worker/*": ["./plugins/*/contract.worker.ts"],
 			"@earendil-works/pi-roam/v1/web/*": ["./plugins/*/contract.web.ts"],

@@ -28,6 +28,7 @@ import type {
 	PluginListAnswer,
 	SwitchAnswer,
 } from "@earendil-works/pi-roam/v1/server";
+import { FORK_LABEL } from "./api/v1/janbam-fork.ts";
 import { configSourceText } from "./api/v1/shared/config-layer.ts";
 import { hostNameOf } from "./api/v1/shared/host-name.ts";
 import { pluginNameProblem } from "./api/v1/shared/plugin.ts";
@@ -308,7 +309,7 @@ type StartListen = { readonly port?: number; readonly host?: ListenHost; readonl
 
 const { values, positionals } = commandLine();
 if (values.help === true) console.log(USAGE);
-else if (values.version === true) console.log(version());
+else if (values.version === true) console.log(`${version()}\n${FORK_LABEL}`);
 else await run(positionals, values);
 
 /** The command line, parsed; one that names an unknown option is refused. */
@@ -1206,6 +1207,7 @@ async function status(dirs: PiDirs): Promise<void> {
 		...(supervisor.kind === "supervising" ? [["supervisor", supervisor.pid]] : []),
 		["workers", server.workers.length === 0 ? "none" : server.workers.join(" ")],
 		["version", server.version],
+		...(server.version === version() ? [["fork", FORK_LABEL]] : []),
 		...(server.build === null ? [] : [["build", server.build]]),
 		["started", new Date(server.startedAt).toISOString()],
 		...(server.failedStarts.length === 0 ? [] : [["failed starts", failedText(server.failedStarts)]]),
