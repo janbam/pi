@@ -118,6 +118,9 @@ if (notInstalled !== undefined) {
 // node_modules unless the environment names one.
 process.env.NODE_COMPILE_CACHE ??= join(ROAM, "..", "..", "node_modules", ".cache", "node-compile");
 
+// For the tests that don't import `/v1/testing`, which does the same: no faux request in the user's own usage log.
+process.env.PI_AI_USAGE_LOG ??= "0";
+
 const { values, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {

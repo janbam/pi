@@ -128,6 +128,19 @@ A range only guards installs and updates. A plugin already installed is still lo
 
 **At a merge** Keep `compacted` through a decline and look at its outcome in `classify`; dropping it in `prepare` would ask the hook again at every retry.
 
+## Usage log (#99)
+
+**Promises** pi-ai's `Models` appends one record per finished chat, image or classifier request to `~/.local/share/pi-ai/usage.jsonl`, so also for compactions, prompt cache refreshes and tools' own model calls. `usageLabel`, on `createModels` and per request, names who asked; a session's requests are `pi-roam`. The label never reaches a provider. It is not `identity`, which is what providers see.
+
+**Used by** `~/work/headroom`, which imports the file.
+
+**At a merge**
+
+- Classic Pi writes the same file: keep the records as they are, with the label under the key `clientId`.
+- Provider and model come from the result. The requested model carries the thing's id in Roam, which says nothing to a reader of the log.
+- A new way to call a model in `Models` has to log its result and drop `usageLabel` before the provider gets the options. A new place that makes the `Models` a session's requests go through needs the label (`AgentParts`).
+- A new test suite that makes requests needs `PI_AI_USAGE_LOG=0`; else its faux answers land in the real log.
+
 ## Retired
 
 - #86, pinned semver and Vite: upstream has the same versions since 1.12.0.

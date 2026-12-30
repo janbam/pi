@@ -10,6 +10,8 @@ export default defineConfig({
 	test: {
 		globals: true,
 		environment: "node",
+		// Synthetic requests stay out of the usage log of whoever runs the tests.
+		env: { PI_AI_USAGE_LOG: "0" },
 		testTimeout: 30000, // 30 seconds for API calls
 		reporters: process.env.GITHUB_ACTIONS ? ["dot", "github-actions"] : ["dot"],
 		silent: "passed-only",
