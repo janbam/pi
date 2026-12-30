@@ -14,9 +14,25 @@ export type NpmArtifact = Extract<Artifact, { kind: "npm" }>;
 /** One version `npm view` answered for a source: its name, version and declared peers (unchecked). */
 export type NpmOffer = { readonly name: string; readonly version: string; readonly peerDependencies: unknown };
 
-/** Whether `range` (a `package.json` peer range) admits `version` (the running Pi Roam's), prereleases included. */
+/**
+ * Whether `range` (a `package.json` peer range) admits `version` (the running Pi Roam's), prereleases included. A fork's
+ * version (`1.12.0+janbam.3`) fits as upstream's 1.12.0 does, or as the fork: `^0.0.0-janbam.1.12.0.3` asks for the
+ * fork's third version on upstream 1.12.0 or a later one. Upstream, which knows no fork, refuses that range.
+ */
 export function peerRangeFits(range: string, version: string): boolean {
-	return semver.satisfies(version, range, { includePrerelease: true });
+	const includePrerelease = { includePrerelease: true };
+	if (semver.satisfies(version, range, includePrerelease)) return true;
+	// Only a range naming the fork is judged by it: below every release, the fork's form would fit any `<1.12.0`.
+	const { build = [] } = semver.parse(version) ?? {};
+	const [name, number] = build;
+	const fork = `0.0.0-${name}.`;
+	if (number === undefined || !range.includes(fork)) return false;
+	return semver.satisfies(`${fork}${upstreamVersion(version)}.${number}`, range, includePrerelease);
+}
+
+/** Upstream's version in `version`, a fork's or upstream's own: what a plugin that needs no fork asks for. */
+export function upstreamVersion(version: string): string {
+	return version.split("+")[0]!;
 }
 
 /**

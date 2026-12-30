@@ -19,6 +19,31 @@ const FACETS = [
 	{ kind: "web", file: "web.tsx", platform: "browser" },
 ] as const;
 
+describe("the fork's module in a plugin's facet", () => {
+	it("a facet importing it for its presence alone builds on every host", async (t) => {
+		const root = await mkdtemp(join(tmpdir(), "pi-roam-boundary-"));
+		t.after(() => rm(root, { recursive: true, force: true }));
+		await mkdir(join(root, "fork-user"));
+		const uses = 'import "@earendil-works/pi-roam/v1/janbam-fork";\nexport default {};\n';
+		for (const { file } of FACETS) await writeFile(join(root, "fork-user", file), uses);
+		const { plugins } = await discoverPlugins(
+			[{ path: root, required: true }],
+			{ kinds: Object.keys(KINDS) },
+			context,
+		);
+		const user = plugins.find((plugin) => plugin.name === "fork-user")!;
+		for (const { kind, platform } of FACETS) {
+			const built = await buildFacet(
+				user,
+				kind,
+				{ hostPackages: KINDS[kind].hostPackages, platform, api: PLUGIN_API },
+				context,
+			);
+			assert.equal(built.kind, "script", built.kind === "failed" ? built.errors.join("\n") : kind);
+		}
+	});
+});
+
 describe("the test entry points in a plugin's facet", () => {
 	for (const entry of ["testing/register", "testing/component"]) {
 		it(`a facet importing @earendil-works/pi-roam/v1/${entry} is refused at its build, on every host`, async (t) => {

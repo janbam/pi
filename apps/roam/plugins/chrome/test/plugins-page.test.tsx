@@ -322,6 +322,10 @@ describe("the owner's Plugins page", () => {
 		const page = await pluginsApp();
 		await page.loaded();
 		await statusSays("No changes pending");
+		assert.match(
+			document.querySelector("[data-chrome-plugins-fork]")?.textContent ?? "",
+			/^janbam fork \d+\.\d+\.\d+\.\d+, based on upstream v/,
+		);
 		await rootFiles({ "polls/server.ts": "nothing that builds ((", "folders/server.ts": "nor this ((" });
 		await applied();
 		await statusSays("2 plugins failed");

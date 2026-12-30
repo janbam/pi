@@ -2,11 +2,39 @@
 
 For whoever merges `earendil-works/pi` into `janbam/pi`, branch `main`. Each entry is a difference that is live now: what it has to keep doing, and what in upstream's changes could break it without a conflict. What changed and why is in the PR (`gh pr view <n> --repo janbam/pi`), not here.
 
-A PR that adds, changes or drops a difference changes this file too. A dropped one leaves its section and gets a line under "Retired". This lists the PRs the file doesn't know (none is right):
+A PR that adds, changes or drops a difference changes this file too, and raises the fork's version. A dropped one leaves its section and gets a line under "Retired". This lists the PRs the file doesn't know (none is right):
 
 ```sh
 git log --no-merges --format=%s upstream/main..HEAD | grep -oE '\(#[0-9]+\)$' | tr -d '()' | while read -r pr; do grep -qE "$pr\b" FORK.md || echo "$pr"; done
 ```
+
+## The fork's version
+
+**Upstream's version with one more number, ours:** `1.12.0.1` is our first version on upstream 1.12.0. It lives in `apps/roam/src/api/v1/janbam-fork.ts`. npm knows only three numbers, so the same version is written three ways:
+
+| Written | Where |
+| --- | --- |
+| `1.12.0.1` | in words, on the Plugins page, by `pi-roam --version` and `pi-roam status` |
+| `1.12.0+janbam.1` | Pi Roam's version, as it reports it: semver compares it as upstream's 1.12.0 |
+| `^0.0.0-janbam.1.12.0.1` | a plugin's peer range: this fork version or a later one, also on a later upstream |
+
+**When it moves**
+
+- A PR that changes what the fork offers, or merges upstream commits, raises the last number by one.
+- A merge that moves upstream's version sets `upstream` to it and starts the last number again at 1. 1.13.0.1 is later than 1.12.0.9.
+- Every merge sets `base`, the exact upstream commit. `test/janbam-fork.test.ts` fails while `upstream` or `base` is behind; nothing checks that `number` was raised.
+
+**What a plugin asks for**, as `peerDependencies["@earendil-works/pi-roam"]`:
+
+| The plugin | Asks for | Upstream | This fork |
+| --- | --- | --- | --- |
+| needs nothing of the fork, ours or anyone's | `^1.12.0` | installs it | installs it, when its upstream version is high enough |
+| needs the fork | `^0.0.0-janbam.1.12.0.1` | refuses it | installs it from that fork version on |
+| needs what upstream has since 1.14.0 and the fork earlier | `^1.14.0 \|\| ^0.0.0-janbam.1.12.0.1` | installs it from 1.14.0 on | installs it |
+
+A range only guards installs and updates. A plugin already installed is still loaded, marked "needs Pi Roam". So a plugin that needs the fork also starts each facet that does with `import "@earendil-works/pi-roam/v1/janbam-fork";`, which upstream can't build. The range has no upper end: whoever removes something from the fork looks at the plugins using it.
+
+**At a merge** Keep both ways to fit in `peerRangeFits` (`apps/roam/src/plugin-sources/versions.ts`): upstream's plugins must install as on upstream, and a range that doesn't name the fork is never judged by the fork's form. A new plugin (`pi-roam plugin new`) asks for upstream's version. New code that compares or stores Pi Roam's version has to stand its `+janbam.<number>`.
 
 ## Message actions, and switching between a session's versions (#87)
 

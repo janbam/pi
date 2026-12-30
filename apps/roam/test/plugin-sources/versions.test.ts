@@ -20,6 +20,49 @@ describe("peerRangeFits", () => {
 	});
 });
 
+describe("peerRangeFits on the fork", () => {
+	const fits = (range: string, versions: readonly string[]) =>
+		assert.deepEqual(
+			versions.filter((version) => peerRangeFits(range, version)),
+			versions,
+			range,
+		);
+	const refuses = (range: string, versions: readonly string[]) =>
+		assert.deepEqual(
+			versions.filter((version) => peerRangeFits(range, version)),
+			[],
+			range,
+		);
+
+	it("a range asking for upstream's version is judged as on upstream", () => {
+		fits("^1.12.0", ["1.12.0+janbam.1", "1.13.0+janbam.1"]);
+		fits("^1.10.0", ["1.12.0+janbam.1"]);
+		refuses("^1.13.0", ["1.12.0+janbam.9"]);
+		refuses("^1.12.0", ["2.0.0+janbam.1"]);
+	});
+
+	it("a range asking for the fork admits that version of it and later ones, also on a later upstream", () => {
+		const range = "^0.0.0-janbam.1.12.0.3";
+		fits(range, ["1.12.0+janbam.3", "1.12.0+janbam.10", "1.13.0+janbam.1", "2.0.0+janbam.1"]);
+		refuses(range, ["1.12.0+janbam.2", "1.11.9+janbam.30"]);
+	});
+
+	it("upstream, or another fork, never fits a range asking for this one", () => {
+		refuses("^0.0.0-janbam.1.12.0.1", ["1.12.0", "1.13.0", "2.0.0", "1.12.0+other.9", "1.12.0+janbam"]);
+	});
+
+	it("a range naming no fork is never judged by the fork's form, which lies below every release", () => {
+		refuses("<1.12.0", ["1.12.0+janbam.1"]);
+		refuses("^0.0.0-0", ["1.12.0+janbam.1"]);
+	});
+
+	it("a range may ask for either: an upstream that has it, or the fork", () => {
+		const range = "^1.14.0 || ^0.0.0-janbam.1.12.0.1";
+		fits(range, ["1.14.0", "1.12.0+janbam.1"]);
+		refuses(range, ["1.13.0"]);
+	});
+});
+
 describe("piRoamPeerRange", () => {
 	it("reads the declared range, none, or why it can't", () => {
 		const peer = (range: unknown) => ({ peerDependencies: { "@earendil-works/pi-roam": range } });

@@ -4,6 +4,7 @@
 // and the config files. Pure: the scaffold reads the recipe and writes the result.
 
 import type { PluginName } from "@earendil-works/pi-roam/v1";
+import { upstreamVersion } from "../plugin-sources/versions.ts";
 import { NODE_ENGINE, TOOL_PINS } from "./pins.ts";
 
 /** The new plugin as its files name it: its manifest name, title and description, all checked before. */
@@ -218,6 +219,8 @@ export const PI_ROAM_KEYWORD = "pi-roam-plugin";
  * the new folder has no remote yet (step 8 of writing-plugins.md says to add it).
  */
 function packageJson({ name, description }: NewPluginNames, roam: PiRoamSource): string {
+	// A new plugin needs no fork: it asks for upstream's version, which npm has and every Pi Roam understands.
+	const version = upstreamVersion(roam.version);
 	const fields = {
 		name: name.replaceAll(".", "-"),
 		version: "0.1.0",
@@ -227,8 +230,8 @@ function packageJson({ name, description }: NewPluginNames, roam: PiRoamSource):
 		type: "module",
 		exports: { "./contract": "./contract.ts" },
 		engines: { node: NODE_ENGINE },
-		peerDependencies: { "@earendil-works/pi-roam": `^${roam.version}` },
-		devDependencies: { "@earendil-works/pi-roam": roam.kind === "release" ? roam.spec : roam.version, ...TOOL_PINS },
+		peerDependencies: { "@earendil-works/pi-roam": `^${version}` },
+		devDependencies: { "@earendil-works/pi-roam": roam.kind === "release" ? roam.spec : version, ...TOOL_PINS },
 		...(roam.kind === "release" ? { overrides: roam.overrides } : {}),
 		scripts: SCRIPTS,
 	};

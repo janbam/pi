@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AppApi, HostResolution } from "@earendil-works/chord/plugins";
+import { FORK } from "./api/v1/janbam-fork.ts";
 import { API } from "./app.ts";
 import type { Checkout } from "./start-check.ts";
 
@@ -150,9 +151,14 @@ export const PLUGIN_API_FILES: NonNullable<AppApi["files"]> = {
 /** Pi Roam's API as plugin builds take it (`PLUGIN_API_FILES`). */
 export const PLUGIN_API: AppApi = { ...API, files: PLUGIN_API_FILES };
 
-/** Pi Roam's version: its `package.json`'s. */
+/**
+ * Pi Roam's version: upstream's, its `package.json`'s, with the fork's number as build metadata (`1.12.0+janbam.1`).
+ * Semver compares without the metadata, so a range asking for upstream's version fits as on upstream; a range asking for
+ * the fork reads it (`peerRangeFits`).
+ */
 export function version(): string {
-	return (JSON.parse(readFileSync(join(FILES.root, "package.json"), "utf8")) as { version: string }).version;
+	const pkg = JSON.parse(readFileSync(join(FILES.root, "package.json"), "utf8")) as { version: string };
+	return `${pkg.version}+${FORK.name}.${FORK.number}`;
 }
 
 /**
