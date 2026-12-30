@@ -36,6 +36,7 @@ Unified LLM API with provider collections, automatic auth resolution, token and 
   - [Streaming Thinking Content](#streaming-thinking-content)
 - [Stop Reasons](#stop-reasons)
 - [Telemetry](#telemetry)
+- [Usage Log](#usage-log)
 - [Error Handling](#error-handling)
   - [Aborting Requests](#aborting-requests)
   - [Continuing After Abort](#continuing-after-abort)
@@ -429,7 +430,7 @@ provider auth headers -> model.headers -> explicit options.headers -> transformH
 
 Header names are merged case-insensitively. Explicit headers override auth/model headers, and the transform has final control; returning `null` for a header suppresses lower-level defaults that support deletion.
 
-`transformHeaders` belongs to `Models`, not `Provider`. A `Models` implementation must consume it and remove it before calling `Provider.stream*()`. Provider implementations continue receiving ordinary `ApiStreamOptions` or `SimpleStreamOptions` and never handle the transform themselves. Use this option instead of calling `getAuth(model)` before `stream*()`, which would resolve request auth twice.
+`transformHeaders` and `usageLabel` (see [Usage Log](#usage-log)) belong to `Models`, not `Provider`. A `Models` implementation must consume them and remove them before calling `Provider.stream*()`. Provider implementations continue receiving ordinary `ApiStreamOptions` or `SimpleStreamOptions` and never handle them themselves. Use `transformHeaders` instead of calling `getAuth(model)` before `stream*()`, which would resolve request auth twice.
 
 ### Client Identity
 
@@ -1225,6 +1226,21 @@ When `options.telemetry.metrics` is available, the same requests record metrics:
 Durations use `performance.now()`. Pending/deferred polls do not add tokens or cost; final completed/error polls do. A parent span without metric capabilities remains valid and simply records no metrics. Adapter-created spans carry the same optional metric and propagation capabilities as their root.
 
 Telemetry does not record prompts, generated text, reasoning content, or arguments in attributes/events. Error status includes up to 500 characters of provider error text, which may contain sensitive data; apply your export policy accordingly. Telemetry observes the existing forwarding path without another stream consumer or per-delta events. Response identifiers and error messages never become metric attributes.
+
+## Usage Log
+
+In Node.js and Bun, the `Models` of `createModels()` and `builtinModels()` append one JSON line per finished chat, image or classifier request to `~/.local/share/pi-ai/usage.jsonl`, also for requests an app keeps no transcript of. A record holds the time, provider, model, response id, stop reason and token counts, never prompts, content, headers, costs or error text. The provider and model are the ones the result names. A deferred response is logged with its final result, not while it is pending; a poll that fails is logged as a failure of its own. A request that failed or was stopped is logged too. `usage` is missing when the service reports no token counts.
+
+`usageLabel` says which app or feature a request was for, as an instance default and per request:
+
+```typescript
+const models = createModels({ usageLabel: 'my-app' });
+await models.completeSimple(model, context, { usageLabel: 'my-app-titles' });
+```
+
+A label is 1 to 64 lowercase ASCII letters, digits or hyphens, starting with a letter; the record of a request without a valid one has none. The log calls it `clientId`, a name its readers rely on. It stays on this machine and is unrelated to [`identity`](#client-identity), which is what providers see.
+
+Set `PI_AI_USAGE_LOG=0` to turn the log off, for example in tests. A failed write warns once per process and never fails the request. Direct provider/API calls and other implementations of `Models`, such as the coding agent's `ModelRuntime`, are not logged.
 
 ## Error Handling
 

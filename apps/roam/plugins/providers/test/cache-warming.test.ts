@@ -30,9 +30,9 @@ import {
 	type HookApi,
 	type Message,
 	type Models,
+	type ModelsSimpleStreamOptions,
 	ROOT_CONVERSATION_ID,
 	type RunEnd,
-	type SimpleStreamOptions,
 	type Usage,
 	type UsageState,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -104,7 +104,7 @@ type World = {
 	/** The conversation's owner (`undefined`: top-level). */
 	owner: string | undefined;
 	context: readonly Message[];
-	readonly refreshes: { model: Model<Api>; messages: readonly Message[]; options: SimpleStreamOptions }[];
+	readonly refreshes: { model: Model<Api>; messages: readonly Message[]; options: ModelsSimpleStreamOptions }[];
 	readonly usage: UsageState;
 	busy: number;
 	/** The harness the host gives now (`undefined`: closing). */
@@ -146,7 +146,11 @@ beforeEach(() => {
 		}),
 	} as unknown as Harness;
 	const models = {
-		completeSimple: async (model: Model<Api>, context: { messages: Message[] }, options: SimpleStreamOptions) => {
+		completeSimple: async (
+			model: Model<Api>,
+			context: { messages: Message[] },
+			options: ModelsSimpleStreamOptions,
+		) => {
 			state.refreshes.push({ model, messages: context.messages, options });
 			return { ...response(), usage: usage(500_000) };
 		},
@@ -170,7 +174,7 @@ afterEach(() => {
 /** The request `options` a held provider of `P` sent, answered `message`, then Durable's hook for it. */
 async function answered(
 	message: AssistantMessage,
-	options: SimpleStreamOptions = {},
+	options: ModelsSimpleStreamOptions = {},
 	provider = P,
 	binding: SentRequest["binding"] = undefined,
 ): Promise<void> {
@@ -216,7 +220,7 @@ async function ended(end: RunEnd = ANSWERED): Promise<void> {
 /** Makes every refresh wait until aborted (answering `aborted`), recording each one's signal. */
 function stalled(): AbortSignal[] {
 	const signals: AbortSignal[] = [];
-	w.models.completeSimple = (async (_model: Model<Api>, _context: unknown, options: SimpleStreamOptions) => {
+	w.models.completeSimple = (async (_model: Model<Api>, _context: unknown, options: ModelsSimpleStreamOptions) => {
 		signals.push(options.signal!);
 		return new Promise((resolve) =>
 			options.signal!.addEventListener("abort", () => resolve({ ...response("aborted"), usage: usage(500_000) })),
@@ -230,7 +234,7 @@ function answering(message: AssistantMessage): void {
 	w.models.completeSimple = (async (
 		model: Model<Api>,
 		context: { messages: Message[] },
-		options: SimpleStreamOptions,
+		options: ModelsSimpleStreamOptions,
 	) => {
 		w.refreshes.push({ model, messages: context.messages, options });
 		return message;
@@ -298,6 +302,7 @@ describe("warming a conversation's cache entry", () => {
 		assert.equal(options.maxTokens, 1);
 		assert.equal(options.sessionId, "s");
 		assert.equal(options.cacheRetention, "short");
+		assert.equal(options.usageLabel, "pi-roam", "logged as the session's usage");
 		for (const auth of ["apiKey", "headers", "env"] as const) {
 			assert.equal(options[auth], undefined, `the refresh asks for its own auth: no ${auth} repeated`);
 		}
@@ -696,7 +701,7 @@ describe("a run's end, whatever is under way", () => {
 	it("lets the worker go at the entry's end though its refresh never answers the abort, and records it once it does", async () => {
 		const reply = Promise.withResolvers<AssistantMessage>();
 		let signal: AbortSignal | undefined;
-		w.models.completeSimple = (async (_model: Model<Api>, _context: unknown, options: SimpleStreamOptions) => {
+		w.models.completeSimple = (async (_model: Model<Api>, _context: unknown, options: ModelsSimpleStreamOptions) => {
 			signal = options.signal;
 			return reply.promise;
 		}) as Models["completeSimple"];

@@ -18,7 +18,8 @@ export const shared = mergeConfig(
 			environment: "node",
 			testTimeout: 30000,
 			// Tests run offline by default; opt in with allowNetwork() from test/test-network-env.ts.
-			env: { PI_OFFLINE: "1" },
+			// Synthetic requests stay out of the usage log of whoever runs the tests.
+			env: { PI_OFFLINE: "1", PI_AI_USAGE_LOG: "0" },
 			unstubEnvs: true,
 			unstubGlobals: true,
 			restoreMocks: true,

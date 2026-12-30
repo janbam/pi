@@ -20,7 +20,7 @@ import type {
 	ProviderAuth,
 } from "./auth/types.ts";
 import { InMemoryModelsStore, type ModelsStore, type ModelsStoreEntry } from "./models-store.ts";
-import { observeModelRequest } from "./telemetry.ts";
+import { logModelUsage, observeModelRequest } from "./telemetry.ts";
 import type {
 	AnyModel,
 	Api,
@@ -120,6 +120,8 @@ export interface ModelsRefreshResult {
 export interface ModelsRequestTransforms {
 	/** Transform fully assembled model/auth/request headers before provider dispatch. */
 	transformHeaders?: (headers: ProviderHeaders) => ProviderHeaders | Promise<ProviderHeaders>;
+	/** Names this request in the local usage log, over the instance's `usageLabel`. Never sent to providers. */
+	usageLabel?: string;
 }
 
 export type ModelsApiStreamOptions<TApi extends Api> = ApiStreamOptions<TApi> & ModelsRequestTransforms;
@@ -411,6 +413,11 @@ export interface CreateModelsOptions {
 	authContext?: AuthContext;
 	/** Default identity of every request; a request's `identity` overrides it field by field. */
 	identity?: ClientIdentity;
+	/**
+	 * Names this instance's requests in the local usage log (`~/.local/share/pi-ai/usage.jsonl`): 1 to 64 lowercase
+	 * letters, digits or hyphens, a letter first. Never sent to providers; `identity` is what they see.
+	 */
+	usageLabel?: string;
 }
 
 /**
@@ -439,6 +446,7 @@ class ModelsImpl implements MutableModels {
 	private modelsStore: ModelsStore;
 	private authContext: AuthContext;
 	private identity: ClientIdentity | undefined;
+	private usageLabel: string | undefined;
 	private refreshGenerations = new Map<string, number>();
 	private refreshControllers = new Map<string, AbortController>();
 	private publicationChains = new Map<string, Promise<unknown>>();
@@ -448,6 +456,7 @@ class ModelsImpl implements MutableModels {
 		this.modelsStore = options?.modelsStore ?? new InMemoryModelsStore();
 		this.authContext = options?.authContext ?? defaultAuthContext();
 		this.identity = options?.identity;
+		this.usageLabel = options?.usageLabel;
 	}
 
 	setProvider(provider: Provider): void {
@@ -927,7 +936,7 @@ class ModelsImpl implements MutableModels {
 		options: TOptions | undefined,
 	): Promise<{
 		requestModel: TModel;
-		requestOptions: Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
+		requestOptions: Omit<TOptions, keyof ModelsRequestTransforms> & ProviderRequestOptions<TModel>;
 	}> {
 		this.requireProvider(model);
 		const resolution = await this.getAuth(model, {
@@ -952,14 +961,14 @@ class ModelsImpl implements MutableModels {
 		if (options?.transformHeaders) headers = await options.transformHeaders(headers ?? {});
 		const env = resolution.env || options?.env ? { ...(resolution.env ?? {}), ...(options?.env ?? {}) } : undefined;
 		const identity = mergeClientIdentity(this.identity, options?.identity);
-		const { transformHeaders: _transformHeaders, ...providerOptions } = options ?? {};
+		const { transformHeaders: _transformHeaders, usageLabel: _usageLabel, ...providerOptions } = options ?? {};
 		const requestOptions = {
 			...providerOptions,
 			apiKey,
 			headers,
 			env,
 			...(identity === undefined ? {} : { identity }),
-		} as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
+		} as Omit<TOptions, keyof ModelsRequestTransforms> & ProviderRequestOptions<TModel>;
 
 		return { requestModel, requestOptions };
 	}
@@ -980,7 +989,7 @@ class ModelsImpl implements MutableModels {
 				);
 				return provider.stream(requestModel, transcript, requestOptions as ApiStreamOptions<TApi>);
 			},
-			observeModelRequest(model, options, false),
+			observeModelRequest(model, options, false, this.usageLabel),
 			options?.signal,
 		);
 	}
@@ -1002,7 +1011,7 @@ class ModelsImpl implements MutableModels {
 				const { requestModel, requestOptions } = await this.applyAuth(model, options);
 				return provider.streamSimple(requestModel, transcript, requestOptions as SimpleStreamOptions);
 			},
-			observeModelRequest(model, options, false),
+			observeModelRequest(model, options, false, this.usageLabel),
 			options?.signal,
 		);
 	}
@@ -1030,7 +1039,7 @@ class ModelsImpl implements MutableModels {
 				const { requestModel, requestOptions } = await this.applyAuth(model, options);
 				return provider.fetchDeferred(requestModel, handle, requestOptions as DeferredFetchOptions);
 			},
-			observeModelRequest(model, options, true),
+			observeModelRequest(model, options, true, this.usageLabel),
 			options?.signal,
 		);
 	}
@@ -1061,6 +1070,7 @@ class ModelsImpl implements MutableModels {
 		context: ImagesContext,
 		options?: ModelsImagesOptions,
 	): Promise<AssistantImages> {
+		let result: AssistantImages;
 		try {
 			assertImageModel(model);
 			const provider = this.requireProvider(model);
@@ -1068,10 +1078,12 @@ class ModelsImpl implements MutableModels {
 				throw new ModelsError("provider", `Provider ${model.provider} does not support image generation`);
 			}
 			const { requestModel, requestOptions } = await this.applyAuth(model, options);
-			return await provider.generateImages(requestModel, context, requestOptions);
+			result = await provider.generateImages(requestModel, context, requestOptions);
 		} catch (error) {
-			return imageErrorResult(model, error, options?.signal?.aborted);
+			result = imageErrorResult(model, error, options?.signal?.aborted);
 		}
+		logModelUsage(result, options?.usageLabel ?? this.usageLabel);
+		return result;
 	}
 
 	async classify(
@@ -1079,6 +1091,7 @@ class ModelsImpl implements MutableModels {
 		context: ClassifierContext,
 		options?: ModelsClassifierOptions,
 	): Promise<ClassifierResult> {
+		let result: ClassifierResult;
 		try {
 			assertClassifierModel(model);
 			assertClassifierInputSupported(model, context);
@@ -1087,10 +1100,12 @@ class ModelsImpl implements MutableModels {
 				throw new ModelsError("provider", `Provider ${model.provider} does not support classification`);
 			}
 			const { requestModel, requestOptions } = await this.applyAuth(model, options);
-			return await provider.classify(requestModel, context, requestOptions);
+			result = await provider.classify(requestModel, context, requestOptions);
 		} catch (error) {
-			return classifierErrorResult(model, error, options?.signal?.aborted);
+			result = classifierErrorResult(model, error, options?.signal?.aborted);
 		}
+		logModelUsage(result, options?.usageLabel ?? this.usageLabel);
+		return result;
 	}
 }
 
