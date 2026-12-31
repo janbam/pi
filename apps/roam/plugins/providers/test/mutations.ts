@@ -658,8 +658,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a catalog's model takes the place of the shipped model of its id",
 		file: `${P}/provider-catalog.ts`,
-		find: "for (const model of remote) byId.set(model.id, model);",
-		replace: 'for (const model of remote) byId.set(model.id + "+", model);',
+		find: "\n\t\t\tbyId.set(model.id, model);",
+		replace: '\n\t\t\tbyId.set(model.id + "+", model);',
 		tests: [`${P}/test/provider-catalog.test.ts`],
 		fails: "the renamed model in its place",
 	},

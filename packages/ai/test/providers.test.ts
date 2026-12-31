@@ -215,6 +215,9 @@ describe("builtin providers", () => {
 			["google", "gemini-2.5-pro"],
 			["opencode", "gpt-5.2"],
 			["opencode", "claude-sonnet-4-6"],
+			// #102: only the Go route without the -fast suffix is verified.
+			["opencode", "deepseek-v4.1-flash"],
+			["opencode-go", "deepseek-v4.1-flash-fast"],
 			["github-copilot", "claude-sonnet-4.6"],
 			["github-copilot", "grok-4.7"],
 			// #12658
@@ -230,9 +233,9 @@ describe("builtin providers", () => {
 			);
 		}
 		for (const [provider, modelId] of unsupported) {
-			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
-				"compat.supportsMidConvoSystemMessages",
-			);
+			const model = models.getModel(provider, modelId);
+			expect(model, `${provider}/${modelId}`).toBeDefined();
+			expect(model, `${provider}/${modelId}`).not.toHaveProperty("compat.supportsMidConvoSystemMessages");
 		}
 	});
 

@@ -95,8 +95,8 @@ export function serveProviderCatalog(host: FacetHost<PiRoamPrincipal>): void {
 			models: self.derive([loaded, shipped, remote], ([kind, now, models]) => {
 				if (kind !== now.kind || now.kind === "none") return NO_MODELS_LISTED;
 				if (now.kind === "failed") return now.models;
-				// pi-ai's models are kept as given (read only): an account makes a plain definition only of a model its cut
-				// has (`model-provider-account.ts`). They are JSON data; TypeScript can't tell.
+				// Models are read only: an account makes a plain definition only of a model its cut has
+				// (`model-provider-account.ts`). They are JSON data; TypeScript can't tell.
 				const listed = now.shipped.merged(models.models) as unknown as { model: JsonValue; info: ModelInfo }[];
 				const typed = now.shipped.mergedTyped(models.typed) as unknown as JsonValue[];
 				return { kind: "listed" as const, models: listed, typed };
@@ -419,7 +419,30 @@ class Shipped {
 	merged(remote: readonly Model<Api>[]): Listed[] {
 		const byId = new Map<string, Model<Api>>();
 		for (const model of this.#models) byId.set(model.id, model);
-		for (const model of remote) byId.set(model.id, model);
+		for (const model of remote) {
+			// Keep the fork's verified capability on this route until pi.dev publishes it. The remote catalog
+			// still owns the other fields, including any explicit override for this flag.
+			if (
+				model.provider === "opencode-go" &&
+				model.id === "deepseek-v4.1-flash" &&
+				model.api === "openai-completions"
+			) {
+				const shipped = byId.get(model.id);
+				if (shipped?.provider === model.provider && shipped.api === model.api) {
+					// Model<Api> does not narrow compat with api; both models passed the API check above.
+					const compat = (model as Model<"openai-completions">).compat;
+					const shippedCompat = (shipped as Model<"openai-completions">).compat;
+					if (
+						compat?.supportsMidConvoSystemMessages === undefined &&
+						shippedCompat?.supportsMidConvoSystemMessages === true
+					) {
+						byId.set(model.id, { ...model, compat: { ...compat, supportsMidConvoSystemMessages: true } });
+						continue;
+					}
+				}
+			}
+			byId.set(model.id, model);
+		}
 		return Array.from(byId.values(), (model) => this.#listedOf(model));
 	}
 
