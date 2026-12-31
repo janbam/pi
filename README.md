@@ -42,7 +42,14 @@ The version should say `janbam fork 1.12.0.1`. The last line prints a link that 
 
 **Its version** is upstream's with one more number, ours: `1.12.0.1` is our first on 1.12.0. It has been in use in our house since 30 December 2026, most of the changes in it since the days before.
 
-**Credits:** Pi is by [Earendil Inc.](https://github.com/earendil-works/pi) and its contributors. The changes were decided by janbam and written by AI agents. For moving a session between its versions, the plan named Gemini and GPT-6.3 Astra as the builders; for the other changes the models are not recorded. This page, the picture and the release: Claude Opus 5.6.
+## Credits
+
+- **Upstream Pi and Durable:** Earendil Inc. and the [upstream contributors](https://github.com/earendil-works/pi). The credits below are for changes in this fork, not authorship of upstream Pi.
+- **janbam** set the direction for the fork and its plugin interfaces, gave product feedback, approved releases, and uploaded the social preview.
+- **Claude Opus 5.6** built the earlier message actions and version-switching work, the per-call chat-model interface, the cache-warming stop control, and the request usage log. It led and reviewed the later transition groundwork and made follow-up fixes, including for compaction recovery and question excerpts. It introduced the fork’s version scheme, wrote its public introduction, drew its preview, and prepared the first release.
+- **GPT-6.3 Astra** built and tested the later main-conversation moves, folded-step reveal, session names and summaries, and the `/compact` plugin hook.
+- **Gemini Neon (High)** (`gemini-4-neon`) implemented the zero-wake transcript-window API and the colored collapsed script preview, prototyped main-conversation moves and folded-step reveal, and built the worker-owned, single-commit move with its Durable inbox transfer. It also reviewed fork changes. **Claude Sonnet 5.6** coordinated, tested, and merged the script-preview work.
+- **GPT-6.2 Sol** reviewed the per-call chat-model interface and the cache-warming stop work, and tested and published fork 1.12.0.3. **Claude Opus 5.6** independently reviewed the fork versioning and usage-log changes.
 
 **Licence:** [MIT](LICENSE), like Pi itself, our changes included. The plugins have [a licence of their own](https://github.com/seed-swap/licence).
 
