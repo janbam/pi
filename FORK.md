@@ -143,9 +143,9 @@ A range only guards installs and updates. A plugin already installed is still lo
 
 ## DeepSeek V4.1 Flash's mid-conversation system messages on OpenCode Go (#102)
 
-**Promises** `opencode-go/deepseek-v4.1-flash` keeps `compat.supportsMidConvoSystemMessages: true`: DeepSeek reports `system_prompt_update: "in-history"` for Flash, and OpenCode Go forwards the messages.
+**Promises** `opencode-go/deepseek-v4.1-flash` keeps later system messages in the conversation instead of folding them into the leading prompt. DeepSeek reports `system_prompt_update: "in-history"` for Flash. The shipped flag is a default for this Chat Completions route, not an override of a newer catalog's explicit setting.
 
-**At a merge** Keep the flag in `packages/ai/catalog/providers/opencode.ts` when the catalog is regenerated; upstream's generated `providers/data/opencode-go.json` otherwise drops it, and `openai-completions` folds later system messages into the leading prompt.
+**At a merge** Keep `compat.supportsMidConvoSystemMessages: true` in `packages/ai/catalog/providers/opencode.ts` when the catalog is regenerated. Keep the fallback in `Shipped.merged` (`apps/roam/plugins/providers/provider-catalog.ts`) while pi.dev can replace that model with an entry that omits the flag. Do not copy other shipped settings or enable the flag for Zen's same-ID entry or Go's `-fast` entry.
 
 ## Retired
 

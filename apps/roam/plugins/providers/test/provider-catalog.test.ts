@@ -183,6 +183,35 @@ describe("the catalog", () => {
 		});
 	});
 
+	// Fork PR #102: a newer catalog replaces the shipped model rather than merging its compat fields.
+	it("keeps the shipped system-message capability when the newer OpenCode Go catalog omits it", async () => {
+		const id = "deepseek-v4.1-flash";
+		const model = {
+			...remoteModel(id, "Renamed by pi.dev"),
+			api: "openai-completions",
+			provider: "opencode-go",
+			baseUrl: "https://opencode.ai/inference/go/openai/v1",
+			compat: { supportsStore: false },
+		};
+		await holdingCatalog(async (ref) => {
+			stand.answer = () => catalog([model]);
+			await ref.refresh({}, context);
+			const now = ref.models.value;
+			assert.equal(now.kind, "listed");
+			assert.deepEqual(now.models.find(({ info }) => info.model === id)?.model, {
+				...model,
+				compat: { ...model.compat, supportsMidConvoSystemMessages: true },
+			});
+
+			const override = { ...model, compat: { ...model.compat, supportsMidConvoSystemMessages: false } };
+			stand.answer = () => catalog([override], '"override"');
+			await ref.refresh({}, context);
+			const overridden = ref.models.value;
+			assert.equal(overridden.kind, "listed");
+			assert.deepEqual(overridden.models.find(({ info }) => info.model === id)?.model, override);
+		}, own.providerType("opencode-go"));
+	});
+
 	it("reads the saved catalog when it activates, and fetches nothing while it is fresh", async () => {
 		await save(fresh());
 		await holdingCatalog(async (ref) => {
