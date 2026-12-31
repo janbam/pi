@@ -196,6 +196,7 @@ describe("builtin providers", () => {
 			["opencode", "claude-opus-5"],
 			["opencode", "kimi-k3"],
 			["opencode-go", "kimi-k3"],
+			["opencode-go", "deepseek-v4.1-flash"],
 			["github-copilot", "gpt-6.1-terra"],
 			["github-copilot", "claude-opus-5.5"],
 			["github-copilot", "claude-opus-4.8"],

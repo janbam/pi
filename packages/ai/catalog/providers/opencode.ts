@@ -150,6 +150,11 @@ export function finalizeOpencodeModel(model: ChatModel): void {
 			supportsMidConvoToolAdditions: true,
 		});
 	}
+	// DeepSeek V4.1 Flash accepts system messages mid-conversation in place, and OpenCode Go
+	// forwards them; without the flag openai-completions folds them into the leading prompt.
+	if (model.provider === "opencode-go" && model.id === "deepseek-v4.1-flash") {
+		mergeCompat(model as Model<"openai-completions">, { supportsMidConvoSystemMessages: true });
+	}
 	// OpenCode passes mid-conversation developer messages and `additional_tools`
 	// through to OpenAI unchanged; tool search is not verified through it.
 	enableOpenAiMidConvoSystemMessages(model, { proxy: true });
