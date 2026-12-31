@@ -141,7 +141,7 @@ A range only guards installs and updates. A plugin already installed is still lo
 - A new way to call a model in `Models` has to log its result and drop `usageLabel` before the provider gets the options. A new place that makes the `Models` a session's requests go through needs the label (`AgentParts`; prompt cache refreshes have `Models` of their own and label each request in `cache-warming.ts`).
 - A new test suite that makes requests needs `PI_AI_USAGE_LOG=0`; else its faux answers land in the real log.
 
-## DeepSeek V4.1 Flash's mid-conversation system messages on OpenCode Go (#102)
+## DeepSeek V4.1 Flash's mid-conversation system messages on OpenCode Go (#102, #103)
 
 **Promises** `opencode-go/deepseek-v4.1-flash` keeps later system messages in the conversation instead of folding them into the leading prompt. DeepSeek reports `system_prompt_update: "in-history"` for Flash. The shipped flag is a default for this Chat Completions route, not an override of a newer catalog's explicit setting.
 
