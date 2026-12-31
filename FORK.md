@@ -141,6 +141,12 @@ A range only guards installs and updates. A plugin already installed is still lo
 - A new way to call a model in `Models` has to log its result and drop `usageLabel` before the provider gets the options. A new place that makes the `Models` a session's requests go through needs the label (`AgentParts`; prompt cache refreshes have `Models` of their own and label each request in `cache-warming.ts`).
 - A new test suite that makes requests needs `PI_AI_USAGE_LOG=0`; else its faux answers land in the real log.
 
+## DeepSeek V4.1 Flash's mid-conversation system messages on OpenCode Go (#102)
+
+**Promises** `opencode-go/deepseek-v4.1-flash` keeps `compat.supportsMidConvoSystemMessages: true`: DeepSeek reports `system_prompt_update: "in-history"` for Flash, and OpenCode Go forwards the messages.
+
+**At a merge** Keep the flag in `packages/ai/catalog/providers/opencode.ts` when the catalog is regenerated; upstream's generated `providers/data/opencode-go.json` otherwise drops it, and `openai-completions` folds later system messages into the leading prompt.
+
 ## Retired
 
 - #86, pinned semver and Vite: upstream has the same versions since 1.12.0.
