@@ -147,6 +147,12 @@ A range only guards installs and updates. A plugin already installed is still lo
 
 **At a merge** Keep `compat.supportsMidConvoSystemMessages: true` in `packages/ai/catalog/providers/opencode.ts` when the catalog is regenerated. Keep the fallback in `Shipped.merged` (`apps/roam/plugins/providers/provider-catalog.ts`) while pi.dev can replace that model with an entry that omits the flag. Do not copy other shipped settings or enable the flag for Zen's same-ID entry or Go's `-fast` entry.
 
+## Bash tool call ordering
+
+**Promises** The Bash tool description tells agents that calls in one message run in parallel by default. Dependent commands should be chained in one call or sent on separate steps.
+
+**At a merge** Keep the warning in `createBashTool` (`packages/durable/src/tools/bash.ts`) while Durable defaults to parallel tool execution. If its scheduling changes, update the warning to match.
+
 ## Retired
 
 - #86, pinned semver and Vite: upstream has the same versions since 1.12.0.

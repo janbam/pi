@@ -14,10 +14,10 @@ export const FORK = {
 	/** Upstream's version: `package.json`'s, which only a merge changes. */
 	upstream: "1.12.0",
 	/** Our changes on that upstream version, from 1. */
-	number: 6,
+	number: 7,
 	/** The upstream commit last merged, as `git describe` names it from the release before it. */
 	base: "v1.12.0-66-g6549fef836",
 } as const;
 
-/** The fork as people read it: `janbam fork 1.12.0.6, based on upstream v1.12.0-66-g6549fef836`. */
+/** The fork as people read it: `janbam fork 1.12.0.7, based on upstream v1.12.0-66-g6549fef836`. */
 export const FORK_LABEL = `${FORK.name} fork ${FORK.upstream}.${FORK.number}, based on upstream ${FORK.base}`;
